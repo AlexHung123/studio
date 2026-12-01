@@ -19,6 +19,7 @@ class FakeDochub:
         self.files: dict[str, bytes] = {}
         self.files_by_path: dict[str, bytes] = {}
         self.uploads: list[dict] = []
+        self.folder_deletes: list[dict] = []
         self.app = FastAPI()
         self._bind()
 
@@ -61,13 +62,20 @@ class FakeDochub:
             return Response(content=data, media_type="application/octet-stream")
 
         @fake.app.post("/v1/folders/delete")
-        async def delete_folder(payload: dict):
+        async def delete_folder(request: Request, payload: dict):
             path = str(payload.get("path") or "")
             library = str(payload.get("library") or "private")
             prefix = f"{library}:{path}"
             for key in list(fake.files_by_path):
                 if key == prefix or key.startswith(prefix.rstrip("/") + "/"):
                     del fake.files_by_path[key]
+            fake.folder_deletes.append(
+                {
+                    "path": path,
+                    "library": library,
+                    "user_id": request.headers.get("x-user-id"),
+                }
+            )
             return {"ok": True}
 
         @fake.app.get("/v1/tree")

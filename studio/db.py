@@ -409,3 +409,26 @@ async def lane_health(db: aiosqlite.Connection) -> dict[str, Any]:
         "llm_busy": bool(llm_row and int(llm_row["busy"] or 0) > 0),
         "media_busy": bool(media_row and int(media_row["busy"] or 0) > 0),
     }
+
+
+
+async def soft_delete_item(
+    db: aiosqlite.Connection, item_id: str, *, user_id: str
+) -> dict[str, Any] | None:
+    item = await fetch_item(db, item_id, include_deleted=True)
+    if item is None or item["user_id"] != user_id:
+        return None
+    if item.get("deleted_at"):
+        return item
+    now = now_iso()
+    await db.execute(
+        "UPDATE items SET deleted_at = ?, updated_at = ? WHERE id = ?",
+        (now, now, item_id),
+    )
+    if item.get("job_id"):
+        await db.execute(
+            "UPDATE jobs SET cancel_requested = 1 WHERE id = ?",
+            (item["job_id"],),
+        )
+    item["deleted_at"] = now
+    return item

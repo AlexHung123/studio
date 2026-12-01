@@ -89,3 +89,18 @@ class DochubClient:
                 status_code=response.status_code,
             )
         return response.content
+
+
+    async def delete_folder(
+        self, user_id: str, *, path: str, library: str = "private"
+    ) -> None:
+        response = await self._client.post(
+            "/v1/folders/delete",
+            json={"path": path, "library": library},
+            headers={"X-User-Id": user_id},
+        )
+        if response.status_code >= 400:
+            raise DochubError(
+                f"Dochub folder delete failed ({response.status_code})",
+                status_code=response.status_code,
+            )

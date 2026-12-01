@@ -76,6 +76,14 @@ async def run_infographic_stub(job: dict[str, Any], dochub: DochubClient) -> Non
     file_id = result["file"]["id"]
     async with connect_db() as db:
         if await job_should_cancel(db, job_id=job["id"], item_id=item["id"]):
+            try:
+                await dochub.delete_folder(
+                    job["user_id"],
+                    path=f"studio/{item['id']}",
+                    library="private",
+                )
+            except DochubError:
+                pass
             await mark_job_item_cancelled(db, job["id"], item["id"])
             await db.commit()
             return

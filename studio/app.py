@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
@@ -23,6 +24,7 @@ from studio.db import (
     job_summary,
     lane_health,
     list_items,
+    soft_delete_item,
 )
 from studio.dochub import DochubClient, DochubError
 from studio.models import (
@@ -42,6 +44,19 @@ HTML_PAGE_HEADERS = {
     ),
     "Cache-Control": "private, no-store",
 }
+
+
+
+_UNSAFE_FILENAME = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def safe_download_filename(title: str | None) -> str:
+    stem = _UNSAFE_FILENAME.sub("", title or "")[:80]
+    if not stem:
+        return "infographic.html"
+    if stem.lower().endswith(".html"):
+        return stem
+    return f"{stem}.html"
 
 
 def _error(status: int, error: str, message: str, **extra: Any) -> None:
@@ -187,6 +202,7 @@ def create_app() -> FastAPI:
         item_id: str,
         request: Request,
         user_id: Annotated[str, Depends(require_user_id)],
+        download: str | None = None,
     ) -> Response:
         async with connect_db() as db:
             item = await fetch_item(db, item_id, include_deleted=False)
@@ -202,7 +218,11 @@ def create_app() -> FastAPI:
             body = await dochub.get_file_content(user_id, file_id)
         except DochubError:
             _error(404, "not_found", "Studio item not found.")
-        return Response(content=body, headers=dict(HTML_PAGE_HEADERS))
+        headers = dict(HTML_PAGE_HEADERS)
+        if download == "1":
+            filename = safe_download_filename(item.get("title"))
+            headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return Response(content=body, headers=headers)
 
     @app.get("/v1/studio/items/{item_id}")
     async def get_item(
@@ -214,6 +234,29 @@ def create_app() -> FastAPI:
         if item is None or item["user_id"] != user_id:
             _error(404, "not_found", "Studio item not found.")
         return item_public(item)
+
+    @app.delete("/v1/studio/items/{item_id}")
+    async def delete_item(
+        item_id: str,
+        request: Request,
+        user_id: Annotated[str, Depends(require_user_id)],
+    ) -> dict:
+        async with connect_db() as db:
+            item = await soft_delete_item(db, item_id, user_id=user_id)
+            if item is None:
+                _error(404, "not_found", "Studio item not found.")
+            await db.commit()
+        dochub = getattr(request.app.state, "dochub_client", None)
+        if dochub is not None:
+            try:
+                await dochub.delete_folder(
+                    user_id,
+                    path=f"studio/{item_id}",
+                    library="private",
+                )
+            except DochubError:
+                pass
+        return {"ok": True, "id": item_id}
 
     return app
 
