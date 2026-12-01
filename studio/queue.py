@@ -15,9 +15,13 @@ from studio.db import (
     fetch_job,
     insert_job_and_item,
     job_summary,
+    mark_job_item_failed,
 )
+from studio.dochub import DochubError
 from studio.models import MAX_QUEUED_PER_USER, TYPE_TITLE
 from studio.worker_infographic import run_infographic_stub
+
+INTERRUPT_ERROR = "interrupted by restart"
 
 MEDIA_TYPES = {"audio_overview", "video_overview"}
 
@@ -102,6 +106,33 @@ async def enqueue_job(
             raise
 
 
+async def recover_on_boot(app: Any) -> None:
+    """Fail leftover running jobs; queued rows stay queued for FIFO drain."""
+    async with connect_db() as db:
+        cursor = await db.execute(
+            "SELECT * FROM jobs WHERE status = 'running' ORDER BY created_at ASC"
+        )
+        running = [dict(row) for row in await cursor.fetchall()]
+        for job in running:
+            await mark_job_item_failed(
+                db, job["id"], job["item_id"], INTERRUPT_ERROR
+            )
+        await db.commit()
+
+    dochub = getattr(app.state, "dochub_client", None)
+    if dochub is None:
+        return
+    for job in running:
+        try:
+            await dochub.delete_folder(
+                job["user_id"],
+                path=f"studio/{job['item_id']}",
+                library="private",
+            )
+        except DochubError:
+            pass
+
+
 class JobQueue:
     def __init__(self) -> None:
         self.llm_sem = asyncio.Semaphore(1)
@@ -132,6 +163,8 @@ class JobQueue:
                     continue
                 sem = self._semaphore_for(job["type"])
                 async with sem:
+                    while getattr(app.state, "hold_after_claim", False):
+                        await asyncio.sleep(0.02)
                     dochub = getattr(app.state, "dochub_client", None)
                     if job["type"] == "infographic" and dochub is not None:
                         await run_infographic_stub(job, dochub)

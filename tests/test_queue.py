@@ -140,3 +140,153 @@ def test_content_download_filename(client, fake_dochub):
         headers=HEADERS,
     )
     assert "infographic.html" in fallback.headers.get("content-disposition", "")
+
+
+
+def _seed_job_and_item(
+    *,
+    status: str,
+    created_at: str,
+    item_id: str,
+    job_id: str,
+    user_id: str = "1",
+    chat_id: str = "chat-1",
+    title: str = "Seeded",
+):
+    import asyncio
+    import json
+
+    from studio.config import load_settings
+    from studio.db import connect_db, init_db
+
+    async def _write():
+        path = load_settings().sqlite_path
+        await init_db(path)
+        pins = json.dumps([{"library": "private", "path": "notes"}])
+        async with connect_db() as db:
+            await db.execute(
+                """
+                INSERT INTO jobs (
+                  id, user_id, item_id, chat_id, type, status, stage, last_error,
+                  instruction, previous_item_id, cancel_requested, files_packed, files_total,
+                  pins_json, created_at, started_at, finished_at
+                ) VALUES (?, ?, ?, ?, 'infographic', ?, 'upload', NULL, NULL, NULL, 0, NULL, NULL, ?, ?, ?, NULL)
+                """,
+                (job_id, user_id, item_id, chat_id, status, pins, created_at,
+                 created_at if status == "running" else None),
+            )
+            await db.execute(
+                """
+                INSERT INTO items (
+                  id, user_id, chat_id, type, title, status, stage, job_id, source_count,
+                  files_packed, files_total, pins_json, dochub_file_id, dochub_markdown_file_id,
+                  relative_path, content_type, last_error, created_at, updated_at, deleted_at
+                ) VALUES (?, ?, ?, 'infographic', ?, ?, 'upload', ?, 1, NULL, NULL, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, NULL)
+                """,
+                (item_id, user_id, chat_id, title, status, job_id, pins, created_at, created_at),
+            )
+            await db.commit()
+
+    asyncio.run(_write())
+
+
+def _app_client(fake_dochub, *, hold_workers=True, hold_after_claim=False):
+    import httpx
+    from fastapi.testclient import TestClient
+
+    from studio.app import create_app
+    from studio.dochub import DochubClient
+
+    app = create_app()
+    app.state.hold_workers = hold_workers
+    app.state.hold_after_claim = hold_after_claim
+    app.state.dochub_client = DochubClient(
+        transport=httpx.ASGITransport(app=fake_dochub.app),
+        base_url="http://dochub",
+    )
+    return TestClient(app)
+
+
+def test_boot_marks_running_interrupted(studio_data, fake_dochub):
+    item_id = "aaaaaaaaaaaaaaaa"
+    job_id = "job_aaaaaaaaaaaaaaaa"
+    _seed_job_and_item(
+        status="running",
+        created_at="2026-12-01T00:00:00.000000Z",
+        item_id=item_id,
+        job_id=job_id,
+    )
+    fake_dochub.files_by_path[f"private:studio/{item_id}/infographic.html"] = b"<html></html>"
+
+    with _app_client(fake_dochub, hold_workers=True) as client:
+        item = client.get(f"/v1/studio/items/{item_id}", headers=HEADERS)
+        assert item.status_code == 200
+        body = item.json()
+        assert body["status"] == "failed"
+        assert body["last_error"] == "interrupted by restart"
+        job = client.get(f"/v1/studio/jobs/{job_id}", headers=HEADERS)
+        assert job.status_code == 200
+        job_body = job.json()["job"]
+        assert job_body["status"] == "failed"
+        assert job_body["last_error"] == "interrupted by restart"
+        assert not any(
+            upload.get("relative_path") == f"studio/{item_id}/infographic.html"
+            for upload in fake_dochub.uploads
+        )
+        assert any(
+            entry.get("path") == f"studio/{item_id}"
+            and entry.get("library") == "private"
+            and entry.get("user_id") == "1"
+            for entry in fake_dochub.folder_deletes
+        )
+
+
+def test_boot_requeues_fifo_and_llm_sem_is_one(studio_data, fake_dochub):
+    first_item = "bbbbbbbbbbbbbbbb"
+    second_item = "cccccccccccccccc"
+    first_job = "job_bbbbbbbbbbbbbbbb"
+    second_job = "job_cccccccccccccccc"
+    _seed_job_and_item(
+        status="queued",
+        created_at="2026-12-01T00:00:01.000000Z",
+        item_id=first_item,
+        job_id=first_job,
+        title="First",
+    )
+    _seed_job_and_item(
+        status="queued",
+        created_at="2026-12-01T00:00:02.000000Z",
+        item_id=second_item,
+        job_id=second_job,
+        title="Second",
+    )
+
+    with _app_client(fake_dochub, hold_workers=True) as client:
+        first = client.get(f"/v1/studio/items/{first_item}", headers=HEADERS).json()
+        second = client.get(f"/v1/studio/items/{second_item}", headers=HEADERS).json()
+        assert first["status"] == "queued"
+        assert second["status"] == "queued"
+
+        client.app.state.hold_after_claim = True
+        client.app.state.hold_workers = False
+        if getattr(client.app.state, "job_queue", None):
+            client.app.state.job_queue.notify()
+
+        running = None
+        for _ in range(50):
+            first = client.get(f"/v1/studio/items/{first_item}", headers=HEADERS).json()
+            second = client.get(f"/v1/studio/items/{second_item}", headers=HEADERS).json()
+            if first["status"] == "running":
+                running = first
+                break
+            time.sleep(0.05)
+        assert running is not None
+        assert first["id"] == first_item
+        assert first["status"] == "running"
+        assert second["status"] == "queued"
+
+        client.app.state.hold_after_claim = False
+        first = _poll_item(client, "chat-1", first_item)
+        second = _poll_item(client, "chat-1", second_item)
+        assert first is not None and first["status"] == "succeeded"
+        assert second is not None and second["status"] == "succeeded"

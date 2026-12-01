@@ -33,7 +33,7 @@ from studio.models import (
     PHASE1_TYPES,
 )
 from studio.pins import validate_pins
-from studio.queue import JobQueue, enqueue_job
+from studio.queue import JobQueue, enqueue_job, recover_on_boot
 
 HTML_PAGE_HEADERS = {
     "Content-Type": "text/html; charset=utf-8",
@@ -78,6 +78,9 @@ async def lifespan(app: FastAPI):
     app.state.job_queue = queue
     if not hasattr(app.state, "hold_workers"):
         app.state.hold_workers = False
+    if not hasattr(app.state, "hold_after_claim"):
+        app.state.hold_after_claim = False
+    await recover_on_boot(app)
     task = asyncio.create_task(queue.run(app), name="studio-llm-worker")
     app.state.worker_task = task
     try:
