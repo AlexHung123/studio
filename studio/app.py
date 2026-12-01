@@ -32,11 +32,13 @@ from studio.dochub import DochubClient, DochubError
 from studio.llm import LlmClient
 from studio.comfyui import ComfyClient
 from studio.skill import sync_infographic_skill
+from studio.artifact_parse import parse_slides
 from studio.models import (
     MAX_INSTRUCTION_CHARS,
     MAX_TITLE_CHARS,
-    PHASE1_TYPES,
+    IMPLEMENTED_TYPES,
 )
+from studio.slide_export import slides_to_pdf, slides_to_pptx
 from studio.pins import validate_pins
 from studio.queue import JobQueue, enqueue_job, recover_on_boot
 
@@ -153,7 +155,7 @@ def create_app() -> FastAPI:
             _error(400, "bad_request", "Invalid JSON")
 
         typ = body.get("type") if isinstance(body.get("type"), str) else ""
-        if typ not in PHASE1_TYPES:
+        if typ not in IMPLEMENTED_TYPES:
             _error(400, "unsupported_type", "Studio type is not available.")
 
         chat_id = body.get("chatId") if isinstance(body.get("chatId"), str) else ""
@@ -239,23 +241,81 @@ def create_app() -> FastAPI:
         dochub = getattr(request.app.state, "dochub_client", None)
         if dochub is None:
             _error(503, "unavailable", "Studio is unavailable.")
+        export = (request.query_params.get("export") or "").strip().lower()
+        kind = (request.query_params.get("file") or "").strip().lower()
+        if kind == "audio":
+            audio_id = item.get("dochub_markdown_file_id")
+            if not audio_id:
+                _error(404, "not_found", "Audio is not available for this item.")
+            try:
+                audio = await dochub.get_file_content(user_id, audio_id)
+            except DochubError:
+                _error(404, "not_found", "Audio is not available for this item.")
+            headers = {
+                "Content-Type": "audio/wav",
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, no-store",
+            }
+            if download == "1":
+                filename = safe_download_filename(item.get("title"), default="overview.wav")
+                headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+            return Response(content=audio, headers=headers)
         try:
             body = await dochub.get_file_content(user_id, file_id)
         except DochubError:
             _error(404, "not_found", "Studio item not found.")
+        if export in {"pdf", "pptx"}:
+            if item.get("type") != "slides":
+                _error(400, "bad_request", "Exports are only available for slide decks.")
+            try:
+                deck, err = parse_slides(body.decode("utf-8"))
+            except Exception:
+                deck, err = {}, "slides JSON was invalid"
+            if err:
+                _error(400, "bad_request", err)
+            if export == "pdf":
+                exported = slides_to_pdf(deck)
+                content_type = "application/pdf"
+                default_name = "slides.pdf"
+            else:
+                exported = slides_to_pptx(deck)
+                content_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                default_name = "slides.pptx"
+            headers = {
+                "Content-Type": content_type,
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, no-store",
+            }
+            if download == "1" or True:
+                filename = safe_download_filename(item.get("title"), default=default_name)
+                headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+            return Response(content=exported, headers=headers)
         content_type = item.get("content_type") or "application/octet-stream"
+        default_names = {
+            "infographic": "infographic.png" if str(content_type).startswith("image/") else "infographic.html",
+            "html_poster": "poster.html",
+            "report": "report.md",
+            "quiz": "quiz.json",
+            "flashcards": "flashcards.json",
+            "mind_map": "mind_map.json",
+            "audio_overview": "script.json",
+            "slides": "slides.json",
+        }
+        default_name = default_names.get(str(item.get("type") or ""), "artifact.bin")
         if isinstance(content_type, str) and content_type.startswith("image/"):
             headers = {
                 "Content-Type": content_type,
                 "X-Content-Type-Options": "nosniff",
                 "Cache-Control": "private, no-store",
             }
-            default_name = "infographic.png"
-        else:
+        elif isinstance(content_type, str) and content_type.startswith("text/html"):
             headers = dict(HTML_PAGE_HEADERS)
-            if content_type:
-                headers["Content-Type"] = content_type
-            default_name = "poster.html" if item.get("type") == "html_poster" else "infographic.html"
+        else:
+            headers = {
+                "Content-Type": content_type,
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, no-store",
+            }
         if download == "1":
             filename = safe_download_filename(item.get("title"), default=default_name)
             headers["Content-Disposition"] = f'attachment; filename="{filename}"'

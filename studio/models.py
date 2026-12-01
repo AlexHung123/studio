@@ -12,7 +12,27 @@ MAX_INSTRUCTION_CHARS = 4096
 MAX_QUEUED_PER_USER = 2
 LIST_ITEMS_CAP = 100
 PHASE1_TYPES = frozenset({"infographic", "html_poster"})
-TYPE_TITLE = {"infographic": "Infographic", "html_poster": "HTML poster"}
+IMPLEMENTED_TYPES = frozenset({
+    "infographic",
+    "html_poster",
+    "report",
+    "quiz",
+    "flashcards",
+    "mind_map",
+    "audio_overview",
+    "slides",
+})
+TYPE_TITLE = {
+    "infographic": "Infographic",
+    "html_poster": "HTML poster",
+    "report": "Report",
+    "quiz": "Quiz",
+    "flashcards": "Flashcards",
+    "mind_map": "Mind map",
+    "audio_overview": "Audio overview",
+    "slides": "Slide deck",
+    "video_overview": "Video overview",
+}
 
 
 class StudioPin(BaseModel):

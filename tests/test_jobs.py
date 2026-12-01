@@ -73,13 +73,27 @@ def test_unsupported_type(client):
         "/v1/studio/jobs",
         headers={"X-User-Id": "1"},
         json={
-            "type": "quiz",
+            "type": "video_overview",
             "chatId": "chat-1",
             "pins": [{"library": "private", "path": "notes"}],
         },
     )
     assert res.status_code == 400
     assert res.json()["error"] == "unsupported_type"
+
+
+def test_quiz_type_accepted(client):
+    res = client.post(
+        "/v1/studio/jobs",
+        headers={"X-User-Id": "1"},
+        json={
+            "type": "quiz",
+            "chatId": "chat-1",
+            "pins": [{"library": "private", "path": "notes"}],
+        },
+    )
+    assert res.status_code == 202, res.text
+    assert res.json()["job"]["type"] == "quiz"
 
 
 def test_html_poster_type_accepted(client):

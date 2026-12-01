@@ -419,6 +419,7 @@ async def mark_job_item_succeeded(
     relative_path: str,
     content_type: str = "text/html",
     previous_item_id: str | None = None,
+    companion_file_id: str | None = None,
 ) -> None:
     now = now_iso()
     await db.execute(
@@ -433,10 +434,11 @@ async def mark_job_item_succeeded(
         """
         UPDATE items
         SET status = 'succeeded', stage = NULL, last_error = NULL, updated_at = ?,
-            dochub_file_id = ?, relative_path = ?, content_type = ?
+            dochub_file_id = ?, relative_path = ?, content_type = ?,
+            dochub_markdown_file_id = COALESCE(?, dochub_markdown_file_id)
         WHERE id = ?
         """,
-        (now, dochub_file_id, relative_path, content_type, item_id),
+        (now, dochub_file_id, relative_path, content_type, companion_file_id, item_id),
     )
     if previous_item_id:
         await db.execute(

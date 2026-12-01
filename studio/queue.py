@@ -19,6 +19,7 @@ from studio.db import (
 )
 from studio.dochub import DochubError
 from studio.models import MAX_QUEUED_PER_USER, TYPE_TITLE
+from studio.worker_artifacts import ARTIFACT_TYPES, run_artifact
 from studio.worker_html_poster import run_html_poster
 from studio.worker_infographic import run_infographic
 
@@ -173,7 +174,7 @@ class JobQueue:
                     missing = []
                     if dochub is None:
                         missing.append("Dochub")
-                    if typ in {"infographic", "html_poster"} and llm is None:
+                    if typ in {"infographic", "html_poster"} | ARTIFACT_TYPES and llm is None:
                         missing.append("LLM")
                     if typ == "infographic" and comfy is None:
                         missing.append("ComfyUI")
@@ -181,7 +182,15 @@ class JobQueue:
                         await run_html_poster(job, dochub, llm)
                     elif typ == "infographic" and not missing:
                         await run_infographic(job, dochub, llm, comfy)
-                    elif typ in {"infographic", "html_poster"}:
+                    elif typ in ARTIFACT_TYPES and not missing:
+                        await run_artifact(
+                            job,
+                            dochub,
+                            llm,
+                            tts_runner=getattr(app.state, "tts_runner", None),
+                            tts_backend=getattr(app.state, "tts_backend", None),
+                        )
+                    elif typ in {"infographic", "html_poster"} | ARTIFACT_TYPES:
                         async with connect_db() as db:
                             await mark_job_item_failed(
                                 db,
