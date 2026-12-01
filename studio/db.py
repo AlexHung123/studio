@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import secrets
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, AsyncIterator
 
 import aiosqlite
+
+from studio.config import load_settings
+from studio.models import LIST_ITEMS_CAP
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -62,9 +69,191 @@ def new_item_id() -> str:
     return secrets.token_hex(8)
 
 
+def new_job_id() -> str:
+    return "job_" + secrets.token_hex(8)
+
+
+def now_iso() -> str:
+    return (
+        datetime.now(timezone.utc)
+        .isoformat(timespec="microseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def _row_dict(row: aiosqlite.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return {key: row[key] for key in row.keys()}
+
+
+def job_summary(job: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": job["id"],
+        "type": job["type"],
+        "status": job["status"],
+        "item_id": job["item_id"],
+        "chat_id": job["chat_id"],
+        "created_at": job["created_at"],
+    }
+
+
+def job_public(job: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": job["id"],
+        "type": job["type"],
+        "status": job["status"],
+        "stage": job.get("stage"),
+        "item_id": job["item_id"],
+        "chat_id": job["chat_id"],
+        "created_at": job["created_at"],
+        "started_at": job.get("started_at"),
+        "finished_at": job.get("finished_at"),
+        "last_error": job.get("last_error"),
+        "files_packed": job.get("files_packed"),
+        "files_total": job.get("files_total"),
+    }
+
+
+def item_public(item: dict[str, Any]) -> dict[str, Any]:
+    pins = item.get("pins")
+    if pins is None:
+        raw = item.get("pins_json") or "[]"
+        pins = json.loads(raw) if isinstance(raw, str) else raw
+    return {
+        "id": item["id"],
+        "type": item["type"],
+        "title": item["title"],
+        "status": item["status"],
+        "stage": item.get("stage"),
+        "job_id": item.get("job_id"),
+        "chat_id": item["chat_id"],
+        "source_count": item["source_count"],
+        "files_packed": item.get("files_packed"),
+        "files_total": item.get("files_total"),
+        "pins": pins,
+        "content_type": item.get("content_type"),
+        "relative_path": item.get("relative_path"),
+        "created_at": item["created_at"],
+        "updated_at": item["updated_at"],
+        "last_error": item.get("last_error"),
+    }
+
+
 async def init_db(path: str | Path) -> None:
     db_path = Path(path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     async with aiosqlite.connect(db_path) as db:
         await db.executescript(SCHEMA)
         await db.commit()
+
+
+@asynccontextmanager
+async def connect_db(path: str | Path | None = None) -> AsyncIterator[aiosqlite.Connection]:
+    db_path = Path(path) if path is not None else load_settings().sqlite_path
+    await init_db(db_path)
+    db = await aiosqlite.connect(db_path)
+    db.row_factory = aiosqlite.Row
+    try:
+        yield db
+    finally:
+        await db.close()
+
+
+async def count_queued(db: aiosqlite.Connection, user_id: str) -> int:
+    cursor = await db.execute(
+        "SELECT COUNT(*) AS n FROM jobs WHERE user_id = ? AND status = 'queued'",
+        (user_id,),
+    )
+    row = await cursor.fetchone()
+    return int(row["n"] if row else 0)
+
+
+async def fetch_job(
+    db: aiosqlite.Connection, job_id: str, *, user_id: str
+) -> dict[str, Any] | None:
+    cursor = await db.execute(
+        "SELECT * FROM jobs WHERE id = ? AND user_id = ?",
+        (job_id, user_id),
+    )
+    return _row_dict(await cursor.fetchone())
+
+
+async def fetch_item(
+    db: aiosqlite.Connection,
+    item_id: str,
+    *,
+    include_deleted: bool = False,
+) -> dict[str, Any] | None:
+    sql = "SELECT * FROM items WHERE id = ?"
+    if not include_deleted:
+        sql += " AND deleted_at IS NULL"
+    cursor = await db.execute(sql, (item_id,))
+    return _row_dict(await cursor.fetchone())
+
+
+async def list_items(
+    db: aiosqlite.Connection, *, user_id: str, chat_id: str, limit: int = LIST_ITEMS_CAP
+) -> list[dict[str, Any]]:
+    cursor = await db.execute(
+        """
+        SELECT * FROM items
+        WHERE user_id = ? AND chat_id = ? AND deleted_at IS NULL
+        ORDER BY updated_at DESC
+        LIMIT ?
+        """,
+        (user_id, chat_id, limit),
+    )
+    rows = await cursor.fetchall()
+    return [_row_dict(row) for row in rows if row is not None]
+
+
+async def insert_job_and_item(
+    db: aiosqlite.Connection,
+    *,
+    user_id: str,
+    chat_id: str,
+    typ: str,
+    title: str,
+    pins: list[dict],
+    instruction: str | None,
+    previous_item_id: str | None,
+) -> dict[str, Any]:
+    job_id = new_job_id()
+    item_id = new_item_id()
+    created = now_iso()
+    pins_json = json.dumps(pins, ensure_ascii=False)
+    await db.execute(
+        """
+        INSERT INTO jobs (
+          id, user_id, item_id, chat_id, type, status, stage, last_error,
+          instruction, previous_item_id, cancel_requested, files_packed, files_total,
+          pins_json, created_at, started_at, finished_at
+        ) VALUES (?, ?, ?, ?, ?, 'queued', NULL, NULL, ?, ?, 0, NULL, NULL, ?, ?, NULL, NULL)
+        """,
+        (job_id, user_id, item_id, chat_id, typ, instruction, previous_item_id, pins_json, created),
+    )
+    await db.execute(
+        """
+        INSERT INTO items (
+          id, user_id, chat_id, type, title, status, stage, job_id, source_count,
+          files_packed, files_total, pins_json, dochub_file_id, dochub_markdown_file_id,
+          relative_path, content_type, last_error, created_at, updated_at, deleted_at
+        ) VALUES (?, ?, ?, ?, ?, 'queued', NULL, ?, ?, NULL, NULL, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, NULL)
+        """,
+        (item_id, user_id, chat_id, typ, title, job_id, len(pins), pins_json, created, created),
+    )
+    return {
+        "id": job_id,
+        "type": typ,
+        "status": "queued",
+        "stage": None,
+        "item_id": item_id,
+        "chat_id": chat_id,
+        "created_at": created,
+        "started_at": None,
+        "finished_at": None,
+        "last_error": None,
+        "files_packed": None,
+        "files_total": None,
+    }
