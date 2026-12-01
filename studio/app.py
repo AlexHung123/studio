@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler as fastapi_http_exception_handler
 from fastapi.responses import Response
 from starlette.responses import JSONResponse
@@ -25,6 +25,7 @@ from studio.db import (
     job_summary,
     lane_health,
     list_items,
+    list_items_for_user,
     rename_item,
     soft_delete_item,
 )
@@ -216,12 +217,15 @@ def create_app() -> FastAPI:
     async def get_items(
         user_id: Annotated[str, Depends(require_user_id)],
         chatId: str | None = None,
+        list_all_flag: Annotated[str | None, Query(alias="all")] = None,
     ) -> dict:
         chat_id = chatId.strip() if isinstance(chatId, str) else ""
-        if not chat_id:
-            _error(400, "bad_request", "chatId is required.")
+        list_all = list_all_flag == "1" or not chat_id
         async with connect_db() as db:
-            rows = await list_items(db, user_id=user_id, chat_id=chat_id)
+            if list_all:
+                rows = await list_items_for_user(db, user_id=user_id)
+            else:
+                rows = await list_items(db, user_id=user_id, chat_id=chat_id)
         return {"items": [item_public(row) for row in rows]}
 
     @app.get("/v1/studio/items/{item_id}/content")

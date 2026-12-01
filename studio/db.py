@@ -216,6 +216,24 @@ async def list_items(
     return [_row_dict(row) for row in rows if row is not None]
 
 
+async def list_items_for_user(
+    db: aiosqlite.Connection, *, user_id: str, limit: int = LIST_ITEMS_CAP
+) -> list[dict[str, Any]]:
+    cursor = await db.execute(
+        """
+        SELECT items.*, jobs.instruction AS instruction
+        FROM items
+        LEFT JOIN jobs ON jobs.id = items.job_id
+        WHERE items.user_id = ? AND items.deleted_at IS NULL
+        ORDER BY items.updated_at DESC
+        LIMIT ?
+        """,
+        (user_id, limit),
+    )
+    rows = await cursor.fetchall()
+    return [_row_dict(row) for row in rows if row is not None]
+
+
 async def rename_item(
     db: aiosqlite.Connection,
     item_id: str,

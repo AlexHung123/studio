@@ -124,10 +124,70 @@ def test_missing_chat_id(client: TestClient):
     assert res.json() == {"error": "bad_request", "message": "chatId is required."}
 
 
-def test_list_items_requires_chat_id(client: TestClient):
-    res = client.get("/v1/studio/items", headers=HEADERS)
-    assert res.status_code == 400
-    assert res.json() == {"error": "bad_request", "message": "chatId is required."}
+def test_list_items_without_chat_id_returns_all_for_user(client: TestClient):
+    first = client.post("/v1/studio/jobs", headers=HEADERS, json=INFOGRAPHIC)
+    time.sleep(0.01)
+    second = client.post(
+        "/v1/studio/jobs",
+        headers=HEADERS,
+        json={**INFOGRAPHIC, "chatId": "chat-2"},
+    )
+    other = client.post(
+        "/v1/studio/jobs",
+        headers={"X-User-Id": "2"},
+        json=INFOGRAPHIC,
+    )
+    first_id = first.json()["job"]["item_id"]
+    second_id = second.json()["job"]["item_id"]
+    other_id = other.json()["job"]["item_id"]
+
+    chat1 = client.get("/v1/studio/items", params={"chatId": "chat-1"}, headers=HEADERS)
+    assert chat1.status_code == 200
+    assert [item["id"] for item in chat1.json()["items"]] == [first_id]
+
+    chat2 = client.get("/v1/studio/items", params={"chatId": "chat-2"}, headers=HEADERS)
+    assert [item["id"] for item in chat2.json()["items"]] == [second_id]
+
+    listed = client.get("/v1/studio/items", headers=HEADERS)
+    assert listed.status_code == 200
+    ids = [item["id"] for item in listed.json()["items"]]
+    assert ids[0] == second_id
+    assert first_id in ids
+    assert other_id not in ids
+    assert {item["chat_id"] for item in listed.json()["items"]} == {"chat-1", "chat-2"}
+
+    listed_all = client.get(
+        "/v1/studio/items",
+        params={"all": "1", "chatId": "chat-1"},
+        headers=HEADERS,
+    )
+    assert listed_all.status_code == 200
+    assert {item["id"] for item in listed_all.json()["items"]} == {first_id, second_id}
+
+    other_list = client.get("/v1/studio/items", headers={"X-User-Id": "2"})
+    assert other_list.status_code == 200
+    other_ids = [item["id"] for item in other_list.json()["items"]]
+    assert other_ids == [other_id]
+    assert first_id not in other_ids
+    assert second_id not in other_ids
+
+    import asyncio
+
+    async def soft_delete():
+        path = load_settings().sqlite_path
+        async with aiosqlite.connect(path) as db:
+            await db.execute(
+                "UPDATE items SET deleted_at = ? WHERE id = ?",
+                ("2026-12-01T00:00:00Z", first_id),
+            )
+            await db.commit()
+
+    asyncio.run(soft_delete())
+    after_delete = client.get("/v1/studio/items", headers=HEADERS)
+    after_ids = [item["id"] for item in after_delete.json()["items"]]
+    assert first_id not in after_ids
+    assert second_id in after_ids
+    assert other_id not in after_ids
 
 
 def test_empty_pins_rejected_before_enqueue(client: TestClient):
