@@ -1,4 +1,4 @@
-"""In-process job queue: enqueue plus a single-lane LLM worker (stub until Task 8)."""
+"""In-process job queue: enqueue plus a single-lane LLM worker."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from studio.db import (
 )
 from studio.dochub import DochubError
 from studio.models import MAX_QUEUED_PER_USER, TYPE_TITLE
-from studio.worker_infographic import run_infographic_stub
+from studio.worker_infographic import run_infographic
 
 INTERRUPT_ERROR = "interrupted by restart"
 
@@ -166,14 +166,21 @@ class JobQueue:
                     while getattr(app.state, "hold_after_claim", False):
                         await asyncio.sleep(0.02)
                     dochub = getattr(app.state, "dochub_client", None)
-                    if job["type"] == "infographic" and dochub is not None:
-                        await run_infographic_stub(job, dochub)
+                    llm = getattr(app.state, "llm_client", None)
+                    if job["type"] == "infographic" and dochub is not None and llm is not None:
+                        await run_infographic(job, dochub, llm)
                     elif job["type"] == "infographic":
                         async with connect_db() as db:
-                            from studio.db import mark_job_item_failed
-
+                            missing = []
+                            if dochub is None:
+                                missing.append("Dochub")
+                            if llm is None:
+                                missing.append("LLM")
                             await mark_job_item_failed(
-                                db, job["id"], job["item_id"], "Dochub client is not configured"
+                                db,
+                                job["id"],
+                                job["item_id"],
+                                f"{' and '.join(missing)} client is not configured",
                             )
                             await db.commit()
         except asyncio.CancelledError:

@@ -27,6 +27,8 @@ from studio.db import (
     soft_delete_item,
 )
 from studio.dochub import DochubClient, DochubError
+from studio.llm import LlmClient
+from studio.skill import sync_infographic_skill
 from studio.models import (
     MAX_INSTRUCTION_CHARS,
     MAX_TITLE_CHARS,
@@ -69,11 +71,17 @@ def _error(status: int, error: str, message: str, **extra: Any) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = load_settings()
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    sync_infographic_skill(settings.data_dir)
     await init_db(settings.sqlite_path)
     owned_client = False
+    owned_llm = False
     if getattr(app.state, "dochub_client", None) is None:
         app.state.dochub_client = DochubClient(settings)
         owned_client = True
+    if getattr(app.state, "llm_client", None) is None:
+        app.state.llm_client = LlmClient(settings)
+        owned_llm = True
     queue = getattr(app.state, "job_queue", None) or JobQueue()
     app.state.job_queue = queue
     if not hasattr(app.state, "hold_workers"):
@@ -93,6 +101,8 @@ async def lifespan(app: FastAPI):
             pass
         if owned_client:
             await app.state.dochub_client.aclose()
+        if owned_llm:
+            await app.state.llm_client.aclose()
 
 
 def create_app() -> FastAPI:

@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from studio.app import create_app
 from studio.dochub import DochubClient
+from studio.llm import LlmClient
 
 def make_dir(
     name: str, path: str, children: list | None = None, wiki: bool = False
@@ -69,6 +70,102 @@ def node_at_path(root: dict | None, path: str) -> dict | None:
     return current
 
 
+
+
+
+def seed_default_sources(fake: "FakeDochub", *user_ids: str) -> None:
+    if not user_ids:
+        user_ids = ("1", "2")
+    for user_id in user_ids:
+        fake.trees[(user_id, "private")] = make_dir(
+            "",
+            "",
+            [
+                make_dir(
+                    "notes",
+                    "notes",
+                    [
+                        make_file(
+                            "q3.md",
+                            "notes/q3.md",
+                            markdown_relpath="notes/q3.md",
+                        )
+                    ],
+                )
+            ],
+        )
+        fake.documents[(user_id, "private", "notes/q3.md")] = (
+            "# Q3\nControls and findings from the quarterly review.\n"
+        )
+
+
+class FakeLLM:
+    def __init__(self) -> None:
+        self.requests: list[dict] = []
+        self._queue: list[tuple[int, dict]] = []
+        self.app = FastAPI()
+        self._bind()
+
+    def enqueue(
+        self,
+        *,
+        content: str,
+        finish_reason: str = "stop",
+        status_code: int = 200,
+    ) -> None:
+        self._queue.append(
+            (
+                status_code,
+                {
+                    "choices": [
+                        {
+                            "finish_reason": finish_reason,
+                            "message": {"role": "assistant", "content": content},
+                        }
+                    ]
+                },
+            )
+        )
+
+    def enqueue_error(self, *, status_code: int, body: dict) -> None:
+        self._queue.append((status_code, body))
+
+    def _bind(self) -> None:
+        fake = self
+
+        @fake.app.post("/v1/chat/completions")
+        async def chat_completions(request: Request):
+            payload = await request.json()
+            fake.requests.append(payload)
+            if fake._queue:
+                status, body = fake._queue.pop(0)
+            else:
+                status, body = 200, {
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {
+                                "role": "assistant",
+                                "content": (
+                                    "<!DOCTYPE html><html><head><title>Default</title></head>"
+                                    "<body><div>" + ("x" * 180) + "</div></body></html>"
+                                ),
+                            },
+                        }
+                    ]
+                }
+            return JSONResponse(status_code=status, content=body)
+
+
+def attach_clients(app, fake_dochub: "FakeDochub", fake_llm: FakeLLM) -> None:
+    app.state.dochub_client = DochubClient(
+        transport=httpx.ASGITransport(app=fake_dochub.app),
+        base_url="http://dochub",
+    )
+    app.state.llm_client = LlmClient(
+        transport=httpx.ASGITransport(app=fake_llm.app),
+        base_url="http://llm/v1",
+    )
 
 
 class FakeDochub:
@@ -194,16 +291,20 @@ def _isolate_studio_data(studio_data: Path) -> Path:
 
 @pytest.fixture
 def fake_dochub() -> FakeDochub:
-    return FakeDochub()
+    fake = FakeDochub()
+    seed_default_sources(fake)
+    return fake
 
 
 @pytest.fixture
-def client(studio_data: Path, fake_dochub: FakeDochub) -> TestClient:
+def fake_llm() -> FakeLLM:
+    return FakeLLM()
+
+
+@pytest.fixture
+def client(studio_data: Path, fake_dochub: FakeDochub, fake_llm: FakeLLM) -> TestClient:
     app = create_app()
     app.state.hold_workers = True
-    app.state.dochub_client = DochubClient(
-        transport=httpx.ASGITransport(app=fake_dochub.app),
-        base_url="http://dochub",
-    )
+    attach_clients(app, fake_dochub, fake_llm)
     with TestClient(app) as test_client:
         yield test_client

@@ -14,6 +14,9 @@ DEFAULT_DOCHUB_TIMEOUT_MS = 60_000
 DEFAULT_DOCHUB_UPLOAD_TIMEOUT_MS = 120_000
 DEFAULT_LLM_BASE_URL = "http://127.0.0.1:8003/v1"
 DEFAULT_LLM_MODEL = "Qwen3.8-Flash-Next-oQ4e-mtp"
+DEFAULT_LLM_TEMPERATURE = 0.3
+DEFAULT_LLM_MAX_TOKENS = 8192
+DEFAULT_INFOGRAPHIC_TIMEOUT_S = 180
 
 
 def _env(name: str, default: str) -> str:
@@ -48,6 +51,9 @@ class Settings:
     llm_base_url: str
     llm_model: str
     llm_api_key: str
+    llm_temperature: float
+    llm_max_tokens: int
+    infographic_timeout_s: int
 
     @property
     def sqlite_path(self) -> Path:
@@ -71,4 +77,9 @@ def load_settings() -> Settings:
         llm_base_url=_env("STUDIO_LLM_BASE_URL", DEFAULT_LLM_BASE_URL),
         llm_model=_env("STUDIO_LLM_MODEL", DEFAULT_LLM_MODEL),
         llm_api_key=_env("STUDIO_LLM_API_KEY", ""),
+        llm_temperature=float(_env("STUDIO_LLM_TEMPERATURE", str(DEFAULT_LLM_TEMPERATURE))),
+        llm_max_tokens=_env_int("STUDIO_LLM_MAX_TOKENS", DEFAULT_LLM_MAX_TOKENS),
+        infographic_timeout_s=_env_int(
+            "STUDIO_INFOGRAPHIC_TIMEOUT_S", DEFAULT_INFOGRAPHIC_TIMEOUT_S
+        ),
     )

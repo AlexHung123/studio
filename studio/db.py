@@ -284,17 +284,17 @@ async def claim_next_queued_job(db: aiosqlite.Connection) -> dict[str, Any] | No
         job = _row_dict(row)
         now = now_iso()
         await db.execute(
-            "UPDATE jobs SET status = 'running', stage = 'upload', started_at = ? WHERE id = ?",
+            "UPDATE jobs SET status = 'running', stage = 'pack_sources', started_at = ? WHERE id = ?",
             (now, job["id"]),
         )
         await db.execute(
-            "UPDATE items SET status = 'running', stage = 'upload', updated_at = ? WHERE id = ?",
+            "UPDATE items SET status = 'running', stage = 'pack_sources', updated_at = ? WHERE id = ?",
             (now, job["item_id"]),
         )
         await db.commit()
         assert job is not None
         job["status"] = "running"
-        job["stage"] = "upload"
+        job["stage"] = "pack_sources"
         job["started_at"] = now
         return job
     except Exception:
@@ -315,6 +315,40 @@ async def job_should_cancel(
     if item is not None and item.get("deleted_at"):
         return True
     return False
+
+
+
+async def set_job_item_stage(
+    db: aiosqlite.Connection, job_id: str, item_id: str, stage: str
+) -> None:
+    now = now_iso()
+    await db.execute("UPDATE jobs SET stage = ? WHERE id = ?", (stage, job_id))
+    await db.execute(
+        "UPDATE items SET stage = ?, updated_at = ? WHERE id = ?",
+        (stage, now, item_id),
+    )
+
+
+async def set_files_packed(
+    db: aiosqlite.Connection,
+    job_id: str,
+    item_id: str,
+    files_packed: int,
+    files_total: int,
+) -> None:
+    now = now_iso()
+    await db.execute(
+        "UPDATE jobs SET files_packed = ?, files_total = ? WHERE id = ?",
+        (files_packed, files_total, job_id),
+    )
+    await db.execute(
+        """
+        UPDATE items
+        SET files_packed = ?, files_total = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (files_packed, files_total, now, item_id),
+    )
 
 
 async def mark_job_item_cancelled(
@@ -353,6 +387,7 @@ async def mark_job_item_succeeded(
     dochub_file_id: str,
     relative_path: str,
     content_type: str = "text/html",
+    previous_item_id: str | None = None,
 ) -> None:
     now = now_iso()
     await db.execute(
@@ -372,6 +407,15 @@ async def mark_job_item_succeeded(
         """,
         (now, dochub_file_id, relative_path, content_type, item_id),
     )
+    if previous_item_id:
+        await db.execute(
+            """
+            UPDATE items
+            SET deleted_at = ?, updated_at = ?
+            WHERE id = ? AND deleted_at IS NULL
+            """,
+            (now, now, previous_item_id),
+        )
 
 
 async def lane_health(db: aiosqlite.Connection) -> dict[str, Any]:

@@ -191,19 +191,15 @@ def _seed_job_and_item(
 
 
 def _app_client(fake_dochub, *, hold_workers=True, hold_after_claim=False):
-    import httpx
     from fastapi.testclient import TestClient
 
     from studio.app import create_app
-    from studio.dochub import DochubClient
+    from tests.conftest import FakeLLM, attach_clients
 
     app = create_app()
     app.state.hold_workers = hold_workers
     app.state.hold_after_claim = hold_after_claim
-    app.state.dochub_client = DochubClient(
-        transport=httpx.ASGITransport(app=fake_dochub.app),
-        base_url="http://dochub",
-    )
+    attach_clients(app, fake_dochub, FakeLLM())
     return TestClient(app)
 
 
