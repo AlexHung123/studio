@@ -13,6 +13,63 @@ from fastapi.testclient import TestClient
 from studio.app import create_app
 from studio.dochub import DochubClient
 
+def make_dir(
+    name: str, path: str, children: list | None = None, wiki: bool = False
+) -> dict:
+    node: dict = {
+        "type": "dir",
+        "name": name,
+        "path": path,
+        "children": children or [],
+    }
+    if wiki:
+        node["wiki"] = True
+    return node
+
+
+def make_file(
+    name: str,
+    path: str,
+    markdown_relpath: str | None = None,
+    inbox_relpath: str | None = None,
+) -> dict:
+    return {
+        "type": "file",
+        "name": name,
+        "path": path,
+        "file": {
+            "id": path or name,
+            "original_filename": name,
+            "inbox_relpath": inbox_relpath or "",
+            "markdown_relpath": markdown_relpath or "",
+            "size_bytes": 0,
+        },
+    }
+
+
+def node_at_path(root: dict | None, path: str) -> dict | None:
+    if root is None:
+        return None
+    if not path:
+        return root
+    current = root
+    for part in path.split("/"):
+        if not part:
+            continue
+        current = next(
+            (
+                child
+                for child in (current.get("children") or [])
+                if child.get("name") == part
+            ),
+            None,
+        )
+        if current is None:
+            return None
+    return current
+
+
+
 
 class FakeDochub:
     def __init__(self) -> None:
@@ -20,6 +77,9 @@ class FakeDochub:
         self.files_by_path: dict[str, bytes] = {}
         self.uploads: list[dict] = []
         self.folder_deletes: list[dict] = []
+        self.trees: dict[tuple[str, str], dict] = {}
+        self.documents: dict[tuple[str, str, str], str] = {}
+        self.document_errors: dict[tuple[str, str, str], int] = {}
         self.app = FastAPI()
         self._bind()
 
@@ -79,12 +139,44 @@ class FakeDochub:
             return {"ok": True}
 
         @fake.app.get("/v1/tree")
-        async def tree():
-            return {"entries": []}
+        async def tree(request: Request, library: str = "private", path: str = ""):
+            user_id = request.headers.get("x-user-id") or ""
+            root = fake.trees.get((user_id, library))
+            node = node_at_path(root, path)
+            if node is None:
+                return JSONResponse(status_code=404, content={"error": "not_found"})
+            return {
+                "user_id": user_id,
+                "library": library,
+                "tree": node,
+            }
 
         @fake.app.get("/v1/documents")
-        async def documents():
-            return {"documents": []}
+        async def documents(
+            request: Request,
+            path: str,
+            library: str = "private",
+            max_bytes: int | None = None,
+            line_numbers: str = "0",
+        ):
+            user_id = request.headers.get("x-user-id") or ""
+            key = (user_id, library, path)
+            if key in fake.document_errors:
+                return JSONResponse(
+                    status_code=fake.document_errors[key],
+                    content={"error": "not_found"},
+                )
+            if key not in fake.documents:
+                return JSONResponse(status_code=404, content={"error": "not_found"})
+            text = fake.documents[key]
+            if max_bytes is not None and max_bytes >= 0:
+                encoded = text.encode("utf-8")
+                if len(encoded) > max_bytes:
+                    text = encoded[:max_bytes].decode("utf-8", errors="ignore")
+            return {
+                "user_id": user_id,
+                "document": {"path": path, "text": text, "bytes": len(text.encode("utf-8"))},
+            }
 
 
 @pytest.fixture

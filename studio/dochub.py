@@ -104,3 +104,55 @@ class DochubClient:
                 f"Dochub folder delete failed ({response.status_code})",
                 status_code=response.status_code,
             )
+
+
+    async def get_tree(
+        self, user_id: str, *, library: str, path: str = ""
+    ) -> dict[str, Any]:
+        params: dict[str, str] = {"library": library}
+        if path:
+            params["path"] = path
+        response = await self._client.get(
+            "/v1/tree",
+            params=params,
+            headers={"X-User-Id": user_id},
+        )
+        if response.status_code != 200:
+            raise DochubError(
+                f"Dochub tree failed ({response.status_code})",
+                status_code=response.status_code,
+            )
+        body = response.json()
+        if not isinstance(body, dict):
+            raise DochubError("Dochub tree returned an invalid body")
+        return body
+
+    async def get_document(
+        self,
+        user_id: str,
+        *,
+        path: str,
+        library: str,
+        max_bytes: int = 8192,
+        line_numbers: bool = False,
+    ) -> dict[str, Any]:
+        params = {
+            "path": path,
+            "library": library,
+            "max_bytes": str(max_bytes),
+            "line_numbers": "1" if line_numbers else "0",
+        }
+        response = await self._client.get(
+            "/v1/documents",
+            params=params,
+            headers={"X-User-Id": user_id},
+        )
+        if response.status_code != 200:
+            raise DochubError(
+                f"Dochub document failed ({response.status_code})",
+                status_code=response.status_code,
+            )
+        body = response.json()
+        if not isinstance(body, dict):
+            raise DochubError("Dochub document returned an invalid body")
+        return body
