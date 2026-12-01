@@ -1,12 +1,14 @@
-"""In-process job queue. Task 3 only enqueues; the worker is a no-op until Task 4."""
+"""In-process job queue: enqueue plus a single-lane LLM worker (stub until Task 8)."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import HTTPException
 
 from studio.db import (
+    claim_next_queued_job,
     connect_db,
     count_queued,
     fetch_item,
@@ -15,6 +17,9 @@ from studio.db import (
     job_summary,
 )
 from studio.models import MAX_QUEUED_PER_USER, TYPE_TITLE
+from studio.worker_infographic import run_infographic_stub
+
+MEDIA_TYPES = {"audio_overview", "video_overview"}
 
 
 def _error(status: int, error: str, message: str, **extra: Any) -> HTTPException:
@@ -94,4 +99,49 @@ async def enqueue_job(
             return job
         except Exception:
             await db.rollback()
+            raise
+
+
+class JobQueue:
+    def __init__(self) -> None:
+        self.llm_sem = asyncio.Semaphore(1)
+        self.media_sem = asyncio.Semaphore(1)
+        self.wakeup = asyncio.Event()
+
+    def notify(self) -> None:
+        self.wakeup.set()
+
+    def _semaphore_for(self, typ: str) -> asyncio.Semaphore:
+        if typ in MEDIA_TYPES:
+            return self.media_sem
+        return self.llm_sem
+
+    async def run(self, app: Any) -> None:
+        try:
+            while True:
+                while getattr(app.state, "hold_workers", False):
+                    await asyncio.sleep(0.02)
+                async with connect_db() as db:
+                    job = await claim_next_queued_job(db)
+                if job is None:
+                    self.wakeup.clear()
+                    try:
+                        await asyncio.wait_for(self.wakeup.wait(), timeout=0.05)
+                    except asyncio.TimeoutError:
+                        pass
+                    continue
+                sem = self._semaphore_for(job["type"])
+                async with sem:
+                    dochub = getattr(app.state, "dochub_client", None)
+                    if job["type"] == "infographic" and dochub is not None:
+                        await run_infographic_stub(job, dochub)
+                    elif job["type"] == "infographic":
+                        async with connect_db() as db:
+                            from studio.db import mark_job_item_failed
+
+                            await mark_job_item_failed(
+                                db, job["id"], job["item_id"], "Dochub client is not configured"
+                            )
+                            await db.commit()
+        except asyncio.CancelledError:
             raise

@@ -257,3 +257,155 @@ async def insert_job_and_item(
         "files_packed": None,
         "files_total": None,
     }
+
+
+
+LLM_TYPES = (
+    "infographic",
+    "mind_map",
+    "quiz",
+    "report",
+    "flashcards",
+    "slides",
+)
+MEDIA_TYPES = ("audio_overview", "video_overview")
+
+
+async def claim_next_queued_job(db: aiosqlite.Connection) -> dict[str, Any] | None:
+    await db.execute("BEGIN IMMEDIATE")
+    try:
+        cursor = await db.execute(
+            "SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1"
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            await db.rollback()
+            return None
+        job = _row_dict(row)
+        now = now_iso()
+        await db.execute(
+            "UPDATE jobs SET status = 'running', stage = 'upload', started_at = ? WHERE id = ?",
+            (now, job["id"]),
+        )
+        await db.execute(
+            "UPDATE items SET status = 'running', stage = 'upload', updated_at = ? WHERE id = ?",
+            (now, job["item_id"]),
+        )
+        await db.commit()
+        assert job is not None
+        job["status"] = "running"
+        job["stage"] = "upload"
+        job["started_at"] = now
+        return job
+    except Exception:
+        await db.rollback()
+        raise
+
+
+async def job_should_cancel(
+    db: aiosqlite.Connection, *, job_id: str, item_id: str
+) -> bool:
+    job_row = await db.execute(
+        "SELECT cancel_requested FROM jobs WHERE id = ?", (job_id,)
+    )
+    job = await job_row.fetchone()
+    if job is not None and int(job["cancel_requested"] or 0) != 0:
+        return True
+    item = await fetch_item(db, item_id, include_deleted=True)
+    if item is not None and item.get("deleted_at"):
+        return True
+    return False
+
+
+async def mark_job_item_cancelled(
+    db: aiosqlite.Connection, job_id: str, item_id: str
+) -> None:
+    now = now_iso()
+    await db.execute(
+        "UPDATE jobs SET status = 'failed', last_error = 'cancelled', finished_at = ? WHERE id = ?",
+        (now, job_id),
+    )
+    await db.execute(
+        "UPDATE items SET status = 'failed', last_error = 'cancelled', updated_at = ? WHERE id = ?",
+        (now, item_id),
+    )
+
+
+async def mark_job_item_failed(
+    db: aiosqlite.Connection, job_id: str, item_id: str, error: str
+) -> None:
+    now = now_iso()
+    await db.execute(
+        "UPDATE jobs SET status = 'failed', last_error = ?, finished_at = ? WHERE id = ?",
+        (error, now, job_id),
+    )
+    await db.execute(
+        "UPDATE items SET status = 'failed', last_error = ?, updated_at = ? WHERE id = ?",
+        (error, now, item_id),
+    )
+
+
+async def mark_job_item_succeeded(
+    db: aiosqlite.Connection,
+    job_id: str,
+    item_id: str,
+    *,
+    dochub_file_id: str,
+    relative_path: str,
+    content_type: str = "text/html",
+) -> None:
+    now = now_iso()
+    await db.execute(
+        """
+        UPDATE jobs
+        SET status = 'succeeded', stage = NULL, last_error = NULL, finished_at = ?
+        WHERE id = ?
+        """,
+        (now, job_id),
+    )
+    await db.execute(
+        """
+        UPDATE items
+        SET status = 'succeeded', stage = NULL, last_error = NULL, updated_at = ?,
+            dochub_file_id = ?, relative_path = ?, content_type = ?
+        WHERE id = ?
+        """,
+        (now, dochub_file_id, relative_path, content_type, item_id),
+    )
+
+
+async def lane_health(db: aiosqlite.Connection) -> dict[str, Any]:
+    placeholders = ",".join("?" * len(LLM_TYPES))
+    media_placeholders = ",".join("?" * len(MEDIA_TYPES))
+    llm_row = await (
+        await db.execute(
+            f"""
+            SELECT
+              SUM(CASE WHEN status IN ('queued', 'running') THEN 1 ELSE 0 END) AS depth,
+              SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS busy
+            FROM jobs
+            WHERE type IN ({placeholders})
+            """,
+            LLM_TYPES,
+        )
+    ).fetchone()
+    media_row = await (
+        await db.execute(
+            f"""
+            SELECT
+              SUM(CASE WHEN status IN ('queued', 'running') THEN 1 ELSE 0 END) AS depth,
+              SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS busy
+            FROM jobs
+            WHERE type IN ({media_placeholders})
+            """,
+            MEDIA_TYPES,
+        )
+    ).fetchone()
+    llm = int(llm_row["depth"] or 0) if llm_row else 0
+    media = int(media_row["depth"] or 0) if media_row else 0
+    return {
+        "llm": llm,
+        "media": media,
+        "llm_busy": bool(llm_row and int(llm_row["busy"] or 0) > 0),
+        "media_busy": bool(media_row and int(media_row["busy"] or 0) > 0),
+    }

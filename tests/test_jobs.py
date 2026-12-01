@@ -266,3 +266,41 @@ def test_list_order_and_excludes_deleted(client: TestClient):
     assert second_id in ids
     gone = client.get(f"/v1/studio/items/{first_id}", headers=HEADERS)
     assert gone.status_code == 404
+
+
+def test_stub_job_uploads_private_studio_html(client, fake_dochub):
+    client.app.state.hold_workers = False
+    res = client.post(
+        "/v1/studio/jobs",
+        headers={"X-User-Id": "1"},
+        json={
+            "type": "infographic",
+            "chatId": "chat-1",
+            "pins": [{"library": "private", "path": "notes"}],
+        },
+    )
+    item_id = res.json()["job"]["item_id"]
+    # poll
+    item = None
+    for _ in range(50):
+        listed = client.get(
+            "/v1/studio/items",
+            params={"chatId": "chat-1"},
+            headers={"X-User-Id": "1"},
+        )
+        item = listed.json()["items"][0]
+        if item["status"] in {"succeeded", "failed"}:
+            break
+        time.sleep(0.05)
+    assert item["status"] == "succeeded"
+    assert item["relative_path"] == f"studio/{item_id}/infographic.html"
+    uploaded = fake_dochub.files_by_path[f"private:studio/{item_id}/infographic.html"]
+    assert b"<html" in uploaded
+    content = client.get(
+        f"/v1/studio/items/{item_id}/content",
+        headers={"X-User-Id": "1"},
+    )
+    assert content.status_code == 200
+    assert "text/html" in content.headers["content-type"]
+    assert b"<html" in content.content
+    assert any(u.get("library") == "private" and u.get("user_id") == "1" for u in fake_dochub.uploads)

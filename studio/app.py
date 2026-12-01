@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exception_handlers import http_exception_handler as fastapi_http_exception_handler
+from fastapi.responses import Response
 from starlette.responses import JSONResponse
 
 from studio.auth import RequireUserIdMiddleware, http_error_response, require_user_id
@@ -19,15 +21,27 @@ from studio.db import (
     item_public,
     job_public,
     job_summary,
+    lane_health,
     list_items,
 )
+from studio.dochub import DochubClient, DochubError
 from studio.models import (
     MAX_INSTRUCTION_CHARS,
     MAX_TITLE_CHARS,
     PHASE1_TYPES,
 )
 from studio.pins import validate_pins
-from studio.queue import enqueue_job
+from studio.queue import JobQueue, enqueue_job
+
+HTML_PAGE_HEADERS = {
+    "Content-Type": "text/html; charset=utf-8",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'unsafe-inline'; "
+        "style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'"
+    ),
+    "Cache-Control": "private, no-store",
+}
 
 
 def _error(status: int, error: str, message: str, **extra: Any) -> None:
@@ -41,7 +55,26 @@ def _error(status: int, error: str, message: str, **extra: Any) -> None:
 async def lifespan(app: FastAPI):
     settings = load_settings()
     await init_db(settings.sqlite_path)
-    yield
+    owned_client = False
+    if getattr(app.state, "dochub_client", None) is None:
+        app.state.dochub_client = DochubClient(settings)
+        owned_client = True
+    queue = getattr(app.state, "job_queue", None) or JobQueue()
+    app.state.job_queue = queue
+    if not hasattr(app.state, "hold_workers"):
+        app.state.hold_workers = False
+    task = asyncio.create_task(queue.run(app), name="studio-llm-worker")
+    app.state.worker_task = task
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        if owned_client:
+            await app.state.dochub_client.aclose()
 
 
 def create_app() -> FastAPI:
@@ -56,13 +89,15 @@ def create_app() -> FastAPI:
         return await fastapi_http_exception_handler(request, exc)
 
     @app.get("/health")
-    def health() -> dict:
+    async def health() -> dict:
+        async with connect_db() as db:
+            counts = await lane_health(db)
         return {
             "ok": True,
             "service": "studio",
-            "queue": {"llm": 0, "media": 0},
-            "llm_busy": False,
-            "media_busy": False,
+            "queue": {"llm": counts["llm"], "media": counts["media"]},
+            "llm_busy": counts["llm_busy"],
+            "media_busy": counts["media_busy"],
         }
 
     @app.post("/v1/studio/jobs")
@@ -113,6 +148,9 @@ def create_app() -> FastAPI:
             instruction=instruction or None,
             previous_item_id=previous_item_id,
         )
+        queue = getattr(request.app.state, "job_queue", None)
+        if queue is not None:
+            queue.notify()
         return JSONResponse(status_code=202, content={"job": job_summary(job)})
 
     @app.get("/v1/studio/jobs/{job_id}")
@@ -143,6 +181,28 @@ def create_app() -> FastAPI:
         async with connect_db() as db:
             rows = await list_items(db, user_id=user_id, chat_id=chat_id)
         return {"items": [item_public(row) for row in rows]}
+
+    @app.get("/v1/studio/items/{item_id}/content")
+    async def get_item_content(
+        item_id: str,
+        request: Request,
+        user_id: Annotated[str, Depends(require_user_id)],
+    ) -> Response:
+        async with connect_db() as db:
+            item = await fetch_item(db, item_id, include_deleted=False)
+        if item is None or item["user_id"] != user_id:
+            _error(404, "not_found", "Studio item not found.")
+        file_id = item.get("dochub_file_id")
+        if not file_id:
+            _error(404, "not_found", "Studio item not found.")
+        dochub = getattr(request.app.state, "dochub_client", None)
+        if dochub is None:
+            _error(503, "unavailable", "Studio is unavailable.")
+        try:
+            body = await dochub.get_file_content(user_id, file_id)
+        except DochubError:
+            _error(404, "not_found", "Studio item not found.")
+        return Response(content=body, headers=dict(HTML_PAGE_HEADERS))
 
     @app.get("/v1/studio/items/{item_id}")
     async def get_item(
