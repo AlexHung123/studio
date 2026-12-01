@@ -1,7 +1,10 @@
+import json
 import time
-from pathlib import Path
 
 from fastapi.testclient import TestClient
+
+from studio.comfyui import DEFAULT_ASPECT_RATIO, VERIFIED_ASPECT_RATIOS, prepare_workflow
+from tests.conftest import TINY_PNG
 
 HEADERS = {"X-User-Id": "1"}
 INFOGRAPHIC = {
@@ -10,27 +13,25 @@ INFOGRAPHIC = {
     "pins": [{"library": "private", "path": "notes"}],
 }
 
-REPO = Path(__file__).resolve().parents[1]
-SKILL_MD = REPO / "studio" / "skills" / "infographic" / "SKILL.md"
+BLUEPRINT = {
+    "infographic_metadata": {
+        "title": "Q3 controls",
+        "suggested_color_palette": ["#1a73e8", "#188038"],
+        "overall_layout_flow": "compact 2x2 square",
+    },
+    "sections": [
+        {
+            "section_title": "Controls held",
+            "statistic_or_fact": "Controls held through the quarter",
+            "short_description": "No material exceptions in the review.",
+            "visual_suggestion": "Green status pill",
+        }
+    ],
+}
 
-VALID_HTML = """<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Studio poster</title>
-<style>body{font-family:sans-serif;width:1080px;max-width:100%}</style>
-</head>
-<body>
-<div class="poster">
-<h1>Q3 controls</h1>
-<p class="in-short">In short: controls held through the quarter with no material exceptions reported in the review.</p>
-<footer>Source: supplied brief</footer>
-</div>
-</body>
-</html>
-"""
-
-REMOTE_HTML = VALID_HTML.replace(
-    "<h1>Q3 controls</h1>",
-    '<h1>Q3 controls</h1><img src="https://evil">',
+VISUAL_PROMPT = (
+    "A highly detailed square infographic titled \"Q3 controls\" with a compact 2x2 "
+    "layout, crisp labels, and only the supplied fact that controls held through the quarter."
 )
 
 
@@ -58,137 +59,84 @@ def _create(client: TestClient, **extra):
     return res.json()["job"]
 
 
-def test_skill_does_not_mention_poster_save():
-    assert SKILL_MD.is_file()
-    text = SKILL_MD.read_text(encoding="utf-8")
-    assert "poster_save" not in text
+def _enqueue_success(fake_llm):
+    fake_llm.enqueue(content=json.dumps(BLUEPRINT), finish_reason="stop")
+    fake_llm.enqueue(content=VISUAL_PROMPT, finish_reason="stop")
 
 
-def test_boot_copies_skill_into_data_dir(client, studio_data: Path):
-    dest = studio_data / "skills" / "infographic" / "SKILL.md"
-    assert dest.is_file()
-    assert "poster_save" not in dest.read_text(encoding="utf-8")
-    assert (studio_data / "skills" / "infographic" / "assets" / "poster-template.html").is_file()
+def test_verified_aspect_ratio_is_square_only():
+    assert VERIFIED_ASPECT_RATIOS == {"square": "1:1 (Square)"}
+    assert prepare_workflow(visual_prompt="x", orientation="Landscape")["14"]["inputs"][
+        "aspect_ratio"
+    ] == DEFAULT_ASPECT_RATIO
+    assert prepare_workflow(visual_prompt="x", orientation="Square")["14"]["inputs"][
+        "aspect_ratio"
+    ] == "1:1 (Square)"
+    first = prepare_workflow(visual_prompt="hello")
+    second = prepare_workflow(visual_prompt="hello")
+    assert first["23_24"]["inputs"]["value"] == "hello"
+    assert first["23_7"]["inputs"]["seed"] != second["23_7"]["inputs"]["seed"]
 
 
-def test_mock_llm_complete_html_succeeds(client, fake_dochub, fake_llm):
-    fake_llm.enqueue(content=VALID_HTML, finish_reason="stop")
+def test_infographic_uploads_png_via_mocked_comfy(client, fake_dochub, fake_llm, fake_comfy):
+    _enqueue_success(fake_llm)
     job = _create(client, title="Q3 poster", instruction="Focus on controls.")
     item = _poll_item(client, "chat-1", job["item_id"])
     assert item is not None
-    assert item["status"] == "succeeded"
-    assert item["files_packed"] == 1
-    assert item["files_total"] == 1
-    assert item["relative_path"] == f"studio/{item['id']}/infographic.html"
-    uploaded = fake_dochub.files_by_path[f"private:studio/{item['id']}/infographic.html"]
-    assert b"</html>" in uploaded
-    assert len(fake_llm.requests) == 1
-    payload = fake_llm.requests[0]
-    assert payload["model"] == "Qwen3.8-Flash-Next-oQ4e-mtp"
-    assert payload["temperature"] == 0.3
-    assert payload["max_tokens"] == 8192
-    assert payload["messages"][0]["role"] == "system"
-    assert "poster_save" not in payload["messages"][0]["content"]
-    user = payload["messages"][1]["content"]
-    assert "Q3 poster" in user
-    assert "Focus on controls." in user
-    assert "[Source 1]" in user
-    assert "REPLACE:" in user
+    assert item["status"] == "succeeded", item
+    assert item["relative_path"] == f"studio/{item['id']}/infographic.png"
+    assert item["content_type"] == "image/png"
+    uploaded = fake_dochub.files_by_path[f"private:studio/{item['id']}/infographic.png"]
+    assert uploaded == TINY_PNG
+    assert f"private:studio/{item['id']}/blueprint.json" in fake_dochub.files_by_path
 
-
-def test_finish_reason_length_fails_truncated_without_retry(client, fake_llm):
-    fake_llm.enqueue(content=VALID_HTML, finish_reason="length")
-    job = _create(client)
-    item = _poll_item(client, "chat-1", job["item_id"])
-    assert item is not None
-    assert item["status"] == "failed"
-    assert item["last_error"] == "truncated HTML"
-    assert len(fake_llm.requests) == 1
-
-
-def test_remote_src_retries_once_then_fails(client, fake_llm):
-    fake_llm.enqueue(content=REMOTE_HTML, finish_reason="stop")
-    fake_llm.enqueue(content=REMOTE_HTML, finish_reason="stop")
-    job = _create(client)
-    item = _poll_item(client, "chat-1", job["item_id"])
-    assert item is not None
-    assert item["status"] == "failed"
-    assert "self-contained" in (item["last_error"] or "")
     assert len(fake_llm.requests) == 2
-    retry_user = fake_llm.requests[1]["messages"][-1]["content"]
-    assert "self-contained" in retry_user
+    blueprint_system = fake_llm.requests[0]["messages"][0]["content"]
+    blueprint_user = fake_llm.requests[0]["messages"][1]["content"]
+    assert "Do not invent" in blueprint_system or "do not invent" in blueprint_system.lower()
+    assert "Extract only from Sources" in blueprint_user or "only from Sources" in blueprint_system
+    assert "Orientation: Square" in blueprint_user
+    assert "Visual Style: Auto-select" in blueprint_user
+    assert "Level of Detail: Standard" in blueprint_user
+    assert "Language: English" in blueprint_user
+    assert "Focus on controls." in blueprint_user
+    assert "[Source 1]" in blueprint_user
 
+    assert len(fake_comfy.prompts) == 1
+    submitted = fake_comfy.prompts[0]["prompt"]
+    assert submitted["23_24"]["inputs"]["value"] == VISUAL_PROMPT
+    assert submitted["14"]["inputs"]["aspect_ratio"] == "1:1 (Square)"
+    assert isinstance(submitted["23_7"]["inputs"]["seed"], int)
 
-def test_context_overflow_fails_without_retry(client, fake_llm):
-    fake_llm.enqueue_error(
-        status_code=400,
-        body={"error": {"code": "context_length_exceeded", "message": "too long"}},
+    preview = client.get(f"/v1/studio/items/{item['id']}/content", headers=HEADERS)
+    assert preview.status_code == 200
+    assert preview.headers["content-type"].startswith("image/png")
+    assert preview.content == TINY_PNG
+    assert "content-disposition" not in {k.lower() for k in preview.headers}
+
+    download = client.get(
+        f"/v1/studio/items/{item['id']}/content",
+        params={"download": "1"},
+        headers=HEADERS,
     )
+    assert "Q3poster.png" in download.headers.get("content-disposition", "")
+
+
+def test_blueprint_prompt_forbids_invented_stats():
+    from studio.blueprint import BLUEPRINT_SYSTEM_PROMPT, blueprint_user_prompt, parse_brief
+
+    brief = parse_brief(None)
+    user = blueprint_user_prompt(pack_text="[Source 1] private:notes/q3.md\nHello", brief=brief, title="T")
+    combined = BLUEPRINT_SYSTEM_PROMPT + user
+    assert "Do not invent" in combined
+    assert "only from Sources" in combined
+
+
+def test_invalid_blueprint_fails(client, fake_llm, fake_comfy):
+    fake_llm.enqueue(content="not json at all", finish_reason="stop")
     job = _create(client)
     item = _poll_item(client, "chat-1", job["item_id"])
     assert item is not None
     assert item["status"] == "failed"
-    assert item["last_error"] == "context overflow"
-    assert len(fake_llm.requests) == 1
-
-
-def test_previous_item_success_hides_previous(client, fake_dochub, fake_llm):
-    fake_llm.enqueue(content=VALID_HTML)
-    first = _create(client, title="First")
-    first_item = _poll_item(client, "chat-1", first["item_id"])
-    assert first_item is not None and first_item["status"] == "succeeded"
-    first_id = first_item["id"]
-    assert first_id != first["id"]
-
-    fake_llm.enqueue(content=VALID_HTML)
-    second = _create(client, title="Second", previousItemId=first_id)
-    assert second["item_id"] != first_id
-    second_item = _poll_item(client, "chat-1", second["item_id"])
-    assert second_item is not None and second_item["status"] == "succeeded"
-    assert second_item["id"] != first_id
-
-    listed = client.get(
-        "/v1/studio/items", params={"chatId": "chat-1"}, headers=HEADERS
-    )
-    ids = [row["id"] for row in listed.json()["items"]]
-    assert second_item["id"] in ids
-    assert first_id not in ids
-    gone = client.get(f"/v1/studio/items/{first_id}", headers=HEADERS)
-    assert gone.status_code == 404
-    assert any(
-        entry.get("path") == f"studio/{first_id}"
-        and entry.get("library") == "private"
-        and entry.get("user_id") == "1"
-        for entry in fake_dochub.folder_deletes
-    )
-    assert f"private:studio/{second_item['id']}/infographic.html" in fake_dochub.files_by_path
-
-
-def test_previous_item_failed_regen_leaves_previous(client, fake_dochub, fake_llm):
-    fake_llm.enqueue(content=VALID_HTML)
-    first = _create(client, title="Keep me")
-    first_item = _poll_item(client, "chat-1", first["item_id"])
-    assert first_item is not None and first_item["status"] == "succeeded"
-    first_id = first_item["id"]
-    deletes_before = list(fake_dochub.folder_deletes)
-
-    fake_llm.enqueue(content=VALID_HTML, finish_reason="length")
-    second = _create(client, title="Regen", previousItemId=first_id)
-    second_item = _poll_item(client, "chat-1", second["item_id"])
-    assert second_item is not None
-    assert second_item["status"] == "failed"
-    assert second_item["last_error"] == "truncated HTML"
-    assert second_item["id"] != first_id
-
-    listed = client.get(
-        "/v1/studio/items", params={"chatId": "chat-1"}, headers=HEADERS
-    )
-    items = {row["id"]: row for row in listed.json()["items"]}
-    assert first_id in items
-    assert items[first_id]["status"] == "succeeded"
-    assert second_item["id"] in items
-    assert not any(
-        entry.get("path") == f"studio/{first_id}" and entry not in deletes_before
-        for entry in fake_dochub.folder_deletes
-    )
-    assert f"private:studio/{first_id}/infographic.html" in fake_dochub.files_by_path
+    assert "blueprint" in (item["last_error"] or "").lower()
+    assert fake_comfy.prompts == []

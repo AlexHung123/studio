@@ -262,6 +262,7 @@ async def insert_job_and_item(
 
 LLM_TYPES = (
     "infographic",
+    "html_poster",
     "mind_map",
     "quiz",
     "report",

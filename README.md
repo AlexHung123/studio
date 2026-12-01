@@ -1,6 +1,13 @@
 # Studio
 
-Mac Knowledge Studio job service. It accepts Studio jobs, packs pin-scoped markdown from Dochub, generates infographic HTML with the local LLM, and uploads artifacts to the caller's private `studio/{itemId}/` folder.
+Mac Knowledge Studio job service. It accepts Studio jobs, packs pin-scoped markdown from Dochub, and uploads artifacts to the caller's private `studio/{itemId}/` folder.
+
+Phase 1 types:
+
+- `infographic` — PNG via ComfyUI (pack → blueprint LLM → visual-prompt LLM → ComfyUI → `infographic.png`, plus optional `blueprint.json`).
+- `html_poster` — self-contained HTML via the local LLM at `:8003` (pack → generate → validate → `poster.html`).
+
+Other types return 400 `unsupported_type`.
 
 UAT bind is `127.0.0.1:8788`. There is no LAN hatch to `:8788`. Next talks to Studio only through nginx at `http://192.168.1.56/studio`.
 
@@ -32,7 +39,16 @@ At boot the process copies `studio/skills/infographic/` into `$STUDIO_DATA/skill
 | `STUDIO_LLM_API_KEY` | (empty) | Optional Bearer token |
 | `STUDIO_LLM_TEMPERATURE` | `0.3` | |
 | `STUDIO_LLM_MAX_TOKENS` | `8192` | |
-| `STUDIO_INFOGRAPHIC_TIMEOUT_S` | `180` | Running timeout, not including queue wait |
+| `STUDIO_HTML_POSTER_TIMEOUT_S` | `180` | HTML poster running timeout, not including queue wait |
+| `STUDIO_INFOGRAPHIC_TIMEOUT_S` | `600` | PNG infographic running timeout, not including queue wait |
+| `COMFYUI_BASE_URL` | `http://127.0.0.1:8188` | ComfyUI API (`/prompt`, `/history/{id}`, `/view`). Loopback URL is the default; live reachability is unverified. |
+| `COMFYUI_POLL_INTERVAL_S` | `1.0` | History poll interval |
+
+## ComfyUI
+
+The MiniMax H3 workflow template is `studio/workflows/minimax_h3_infographic.json`. Each job writes the visual prompt into node `23_24`, picks a new random seed on node `23_7`, and leaves the SaveImage prefix on node `9` unchanged. Node `14` (`ResolutionSelector`) uses only aspect strings that appear in that template: currently `1:1 (Square)`. Landscape/Portrait layout is described in the blueprint, but those ComfyUI ratio strings have not been verified and are not invented. Square remains the default.
+
+Do not point tests at a live ComfyUI or a live LLM; unit tests mock both.
 
 ## nginx
 

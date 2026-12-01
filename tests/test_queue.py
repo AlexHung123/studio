@@ -6,6 +6,11 @@ INFOGRAPHIC = {
     "chatId": "chat-1",
     "pins": [{"library": "private", "path": "notes"}],
 }
+HTML_POSTER = {
+    "type": "html_poster",
+    "chatId": "chat-1",
+    "pins": [{"library": "private", "path": "notes"}],
+}
 
 
 def _poll_item(client, chat_id, item_id, headers=HEADERS):
@@ -25,7 +30,7 @@ def _poll_item(client, chat_id, item_id, headers=HEADERS):
 
 
 def test_delete_cancels_before_upload(client, fake_dochub):
-    created = client.post("/v1/studio/jobs", headers=HEADERS, json=INFOGRAPHIC)
+    created = client.post("/v1/studio/jobs", headers=HEADERS, json=HTML_POSTER)
     assert created.status_code == 202
     item_id = created.json()["job"]["item_id"]
     job_id = created.json()["job"]["id"]
@@ -56,10 +61,10 @@ def test_delete_cancels_before_upload(client, fake_dochub):
         time.sleep(0.05)
     assert body["status"] == "failed"
     assert body["last_error"] == "cancelled"
-    path = f"private:studio/{item_id}/infographic.html"
+    path = f"private:studio/{item_id}/poster.html"
     assert path not in fake_dochub.files_by_path
     assert not any(
-        upload.get("relative_path") == f"studio/{item_id}/infographic.html"
+        upload.get("relative_path") == f"studio/{item_id}/poster.html"
         for upload in fake_dochub.uploads
     )
 
@@ -77,11 +82,11 @@ def test_delete_wrong_user_404(client, fake_dochub):
 
 def test_delete_after_upload_removes_dochub_folder(client, fake_dochub):
     client.app.state.hold_workers = False
-    created = client.post("/v1/studio/jobs", headers=HEADERS, json=INFOGRAPHIC)
+    created = client.post("/v1/studio/jobs", headers=HEADERS, json=HTML_POSTER)
     item_id = created.json()["job"]["item_id"]
     item = _poll_item(client, "chat-1", item_id)
     assert item is not None and item["status"] == "succeeded"
-    path = f"private:studio/{item_id}/infographic.html"
+    path = f"private:studio/{item_id}/poster.html"
     assert path in fake_dochub.files_by_path
 
     deleted = client.delete(f"/v1/studio/items/{item_id}", headers=HEADERS)
@@ -104,7 +109,7 @@ def test_content_download_filename(client, fake_dochub):
     created = client.post(
         "/v1/studio/jobs",
         headers=HEADERS,
-        json={**INFOGRAPHIC, "title": "Q3 controls!"},
+        json={**HTML_POSTER, "title": "Q3 controls!"},
     )
     item_id = created.json()["job"]["item_id"]
     item = _poll_item(client, "chat-1", item_id)
@@ -129,7 +134,7 @@ def test_content_download_filename(client, fake_dochub):
     empty = client.post(
         "/v1/studio/jobs",
         headers=HEADERS,
-        json={**INFOGRAPHIC, "chatId": "chat-2", "title": "!!!"},
+        json={**HTML_POSTER, "chatId": "chat-2", "title": "!!!"},
     )
     empty_id = empty.json()["job"]["item_id"]
     empty_item = _poll_item(client, "chat-2", empty_id)
@@ -139,7 +144,7 @@ def test_content_download_filename(client, fake_dochub):
         params={"download": "1"},
         headers=HEADERS,
     )
-    assert "infographic.html" in fallback.headers.get("content-disposition", "")
+    assert "poster.html" in fallback.headers.get("content-disposition", "")
 
 
 
@@ -152,6 +157,7 @@ def _seed_job_and_item(
     user_id: str = "1",
     chat_id: str = "chat-1",
     title: str = "Seeded",
+    typ: str = "html_poster",
 ):
     import asyncio
     import json
@@ -170,9 +176,9 @@ def _seed_job_and_item(
                   id, user_id, item_id, chat_id, type, status, stage, last_error,
                   instruction, previous_item_id, cancel_requested, files_packed, files_total,
                   pins_json, created_at, started_at, finished_at
-                ) VALUES (?, ?, ?, ?, 'infographic', ?, 'upload', NULL, NULL, NULL, 0, NULL, NULL, ?, ?, ?, NULL)
+                ) VALUES (?, ?, ?, ?, ?, ?, 'upload', NULL, NULL, NULL, 0, NULL, NULL, ?, ?, ?, NULL)
                 """,
-                (job_id, user_id, item_id, chat_id, status, pins, created_at,
+                (job_id, user_id, item_id, chat_id, typ, status, pins, created_at,
                  created_at if status == "running" else None),
             )
             await db.execute(
@@ -181,9 +187,9 @@ def _seed_job_and_item(
                   id, user_id, chat_id, type, title, status, stage, job_id, source_count,
                   files_packed, files_total, pins_json, dochub_file_id, dochub_markdown_file_id,
                   relative_path, content_type, last_error, created_at, updated_at, deleted_at
-                ) VALUES (?, ?, ?, 'infographic', ?, ?, 'upload', ?, 1, NULL, NULL, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, NULL)
+                ) VALUES (?, ?, ?, ?, ?, ?, 'upload', ?, 1, NULL, NULL, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, NULL)
                 """,
-                (item_id, user_id, chat_id, title, status, job_id, pins, created_at, created_at),
+                (item_id, user_id, chat_id, typ, title, status, job_id, pins, created_at, created_at),
             )
             await db.commit()
 

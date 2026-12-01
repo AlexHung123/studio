@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from studio.app import create_app
 from studio.dochub import DochubClient
 from studio.llm import LlmClient
+from studio.comfyui import ComfyClient
 
 def make_dir(
     name: str, path: str, children: list | None = None, wiki: bool = False
@@ -157,7 +158,66 @@ class FakeLLM:
             return JSONResponse(status_code=status, content=body)
 
 
-def attach_clients(app, fake_dochub: "FakeDochub", fake_llm: FakeLLM) -> None:
+
+TINY_PNG = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\x90\x0b8\x01\x00\x01\xc6\x017\xca0\xb2\xc4\x00\x00\x00\x00IEND\xaeB`\x82'
+
+
+class FakeComfy:
+    def __init__(self, png_bytes: bytes | None = None) -> None:
+        self.png_bytes = png_bytes or TINY_PNG
+        self.prompts: list[dict] = []
+        self._images: dict[str, bytes] = {}
+        self._history: dict[str, dict] = {}
+        self.app = FastAPI()
+        self._bind()
+
+    def _bind(self) -> None:
+        fake = self
+
+        @fake.app.post("/prompt")
+        async def prompt(request: Request):
+            body = await request.json()
+            fake.prompts.append(body)
+            prompt_id = f"prompt_{len(fake.prompts):04d}"
+            filename = f"{prompt_id}.png"
+            fake._images[filename] = fake.png_bytes
+            fake._history[prompt_id] = {
+                "outputs": {
+                    "9": {
+                        "images": [
+                            {
+                                "filename": filename,
+                                "subfolder": "",
+                                "type": "output",
+                            }
+                        ]
+                    }
+                },
+                "status": {"completed": True, "status_str": "success"},
+            }
+            return {"prompt_id": prompt_id}
+
+        @fake.app.get("/history/{prompt_id}")
+        async def history(prompt_id: str):
+            entry = fake._history.get(prompt_id)
+            if entry is None:
+                return {}
+            return {prompt_id: entry}
+
+        @fake.app.get("/view")
+        async def view(filename: str = "", subfolder: str = "", type: str = "output"):
+            data = fake._images.get(filename)
+            if data is None:
+                return Response(status_code=404)
+            return Response(content=data, media_type="image/png")
+
+
+def attach_clients(
+    app,
+    fake_dochub: "FakeDochub",
+    fake_llm: FakeLLM,
+    fake_comfy: "FakeComfy | None" = None,
+) -> None:
     app.state.dochub_client = DochubClient(
         transport=httpx.ASGITransport(app=fake_dochub.app),
         base_url="http://dochub",
@@ -166,6 +226,12 @@ def attach_clients(app, fake_dochub: "FakeDochub", fake_llm: FakeLLM) -> None:
         transport=httpx.ASGITransport(app=fake_llm.app),
         base_url="http://llm/v1",
     )
+    comfy = fake_comfy or FakeComfy()
+    app.state.comfy_client = ComfyClient(
+        transport=httpx.ASGITransport(app=comfy.app),
+        base_url="http://comfy",
+    )
+    app.state.fake_comfy = comfy
 
 
 class FakeDochub:
@@ -302,9 +368,19 @@ def fake_llm() -> FakeLLM:
 
 
 @pytest.fixture
-def client(studio_data: Path, fake_dochub: FakeDochub, fake_llm: FakeLLM) -> TestClient:
+def fake_comfy() -> FakeComfy:
+    return FakeComfy()
+
+
+@pytest.fixture
+def client(
+    studio_data: Path,
+    fake_dochub: FakeDochub,
+    fake_llm: FakeLLM,
+    fake_comfy: FakeComfy,
+) -> TestClient:
     app = create_app()
     app.state.hold_workers = True
-    attach_clients(app, fake_dochub, fake_llm)
+    attach_clients(app, fake_dochub, fake_llm, fake_comfy)
     with TestClient(app) as test_client:
         yield test_client

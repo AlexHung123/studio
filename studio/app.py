@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -28,6 +29,7 @@ from studio.db import (
 )
 from studio.dochub import DochubClient, DochubError
 from studio.llm import LlmClient
+from studio.comfyui import ComfyClient
 from studio.skill import sync_infographic_skill
 from studio.models import (
     MAX_INSTRUCTION_CHARS,
@@ -52,13 +54,16 @@ HTML_PAGE_HEADERS = {
 _UNSAFE_FILENAME = re.compile(r"[^A-Za-z0-9._-]")
 
 
-def safe_download_filename(title: str | None) -> str:
+def safe_download_filename(
+    title: str | None, *, default: str = "infographic.html"
+) -> str:
+    suffix = Path(default).suffix or ".html"
     stem = _UNSAFE_FILENAME.sub("", title or "")[:80]
     if not stem:
-        return "infographic.html"
-    if stem.lower().endswith(".html"):
+        return default
+    if stem.lower().endswith(suffix.lower()):
         return stem
-    return f"{stem}.html"
+    return f"{stem}{suffix}"
 
 
 def _error(status: int, error: str, message: str, **extra: Any) -> None:
@@ -76,12 +81,16 @@ async def lifespan(app: FastAPI):
     await init_db(settings.sqlite_path)
     owned_client = False
     owned_llm = False
+    owned_comfy = False
     if getattr(app.state, "dochub_client", None) is None:
         app.state.dochub_client = DochubClient(settings)
         owned_client = True
     if getattr(app.state, "llm_client", None) is None:
         app.state.llm_client = LlmClient(settings)
         owned_llm = True
+    if getattr(app.state, "comfy_client", None) is None:
+        app.state.comfy_client = ComfyClient(settings)
+        owned_comfy = True
     queue = getattr(app.state, "job_queue", None) or JobQueue()
     app.state.job_queue = queue
     if not hasattr(app.state, "hold_workers"):
@@ -103,6 +112,8 @@ async def lifespan(app: FastAPI):
             await app.state.dochub_client.aclose()
         if owned_llm:
             await app.state.llm_client.aclose()
+        if owned_comfy:
+            await app.state.comfy_client.aclose()
 
 
 def create_app() -> FastAPI:
@@ -231,9 +242,21 @@ def create_app() -> FastAPI:
             body = await dochub.get_file_content(user_id, file_id)
         except DochubError:
             _error(404, "not_found", "Studio item not found.")
-        headers = dict(HTML_PAGE_HEADERS)
+        content_type = item.get("content_type") or "application/octet-stream"
+        if isinstance(content_type, str) and content_type.startswith("image/"):
+            headers = {
+                "Content-Type": content_type,
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, no-store",
+            }
+            default_name = "infographic.png"
+        else:
+            headers = dict(HTML_PAGE_HEADERS)
+            if content_type:
+                headers["Content-Type"] = content_type
+            default_name = "poster.html" if item.get("type") == "html_poster" else "infographic.html"
         if download == "1":
-            filename = safe_download_filename(item.get("title"))
+            filename = safe_download_filename(item.get("title"), default=default_name)
             headers["Content-Disposition"] = f'attachment; filename="{filename}"'
         return Response(content=body, headers=headers)
 

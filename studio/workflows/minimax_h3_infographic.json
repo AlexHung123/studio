@@ -1,0 +1,163 @@
+{
+  "9": {
+    "inputs": {
+      "filename_prefix": "minimax_h3_image_t2i",
+      "images": [
+        "23_8",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "Save Image"
+    }
+  },
+  "14": {
+    "inputs": {
+      "aspect_ratio": "1:1 (Square)",
+      "megapixels": 4,
+      "multiple": 32
+    },
+    "class_type": "ResolutionSelector",
+    "_meta": {
+      "title": "Resolution Selector"
+    }
+  },
+  "23_1": {
+    "inputs": {
+      "unet_name": "minimax_h3_image_pruned_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "Load Diffusion Model"
+    }
+  },
+  "23_2": {
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+      "type": "minimax",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "Load CLIP"
+    }
+  },
+  "23_3": {
+    "inputs": {
+      "vae_name": "minimax_h3_image_vae_fp16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE"
+    }
+  },
+  "23_24": {
+    "inputs": {
+      "value": "A highly detailed, rich, and visually stunning 3D-style tech infographic titled \"What is reCAPTCHA v3?\". The style is a blend of modern corporate UI/UX and 3D isometric illustration, featuring glassmorphism (frosted glass) effects, soft glowing neon accents, and a subtle high-tech cyber network grid background with floating data particles.\n\nTop Section (Header):\nLarge, bold, glowing blue text \"What is reCAPTCHA v3?\". Next to it, a rich 3D illustration of a futuristic glowing blue shield deflecting malicious red bot spiders, while a human user works safely on a sleek futuristic laptop with holographic screens.\n\nMiddle Section (Browser Scoring - High Detail):\nA complex, data-rich section titled \"How It Works: Browser Scoring\". \nFeatures a glowing horizontal glass slider transitioning from neon red (left) to emerald green (right). \nLeft (red side): The text \"0.1\" and \"Most likely a robot\" accompanied by a detailed 3D metallic red robot head. \nRight (green side): The text \"0.9\" and \"Most likely a human\" with a friendly, stylized 3D human avatar. \nMiddle: A sharp, glowing vertical laser marker pointing exactly at \"0.3\", labeled clearly with a glowing tag \"Passing Score in LMP: 0.3\". \n\nBottom Left Section (LMP Placements):\nTitled \"Use Case: LMP Forms\". Contains three floating, semi-transparent frosted glass UI cards arranged dynamically with soft drop shadows and 3D icons:\n1. \"Registration Form\" with text \"Visible CAPTCHA\" (features a 3D glowing eye icon).\n2. \"Login Form\" with text \"Invisible CAPTCHA (Fallback required)\" (features a 3D golden padlock).\n3. \"Guest Application\" with text \"Visible CAPTCHA\" (features a 3D green checkmark).\n\nBottom Right Section (Mainland China Backup):\nTitled \"Mainland China Backup\". Features a highly detailed 3D holographic Earth globe highlighting Asia, with glowing orange network routing lines. Text explicitly explains: \"If Google reCAPTCHA fails to load (grecaptcha is undefined), LMP uses a backup CAPTCHA designed by IGSL.\" Below the text, a small, futuristic flowchart with glowing arrows showing the fallback mechanism.\n\nOverall composition is dynamic, cinematic, and filled with micro-details. The lighting is studio-quality with rim lights on the 3D objects, ensuring a premium, expensive look while keeping all text crisp, perfectly rendered, and highly legible."
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "Text (user_prompt)"
+    }
+  },
+  "23_18": {
+    "inputs": {
+      "source": [
+        "23_24",
+        0
+      ]
+    },
+    "class_type": "PreviewAny",
+    "_meta": {
+      "title": "Preview as Text"
+    }
+  },
+  "23_5": {
+    "inputs": {
+      "prompt": [
+        "23_18",
+        0
+      ],
+      "width": [
+        "14",
+        0
+      ],
+      "height": [
+        "14",
+        1
+      ],
+      "clip": [
+        "23_2",
+        0
+      ],
+      "vae": [
+        "23_3",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3ImageConditioning",
+    "_meta": {
+      "title": "MiniMax H3 Image Conditioning"
+    }
+  },
+  "23_6": {
+    "inputs": {
+      "conditioning": [
+        "23_5",
+        0
+      ]
+    },
+    "class_type": "ConditioningZeroOut",
+    "_meta": {
+      "title": "Conditioning Zero Out"
+    }
+  },
+  "23_7": {
+    "inputs": {
+      "seed": 738419278793080,
+      "steps": 6,
+      "cfg": 1,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": [
+        "23_1",
+        0
+      ],
+      "positive": [
+        "23_5",
+        0
+      ],
+      "negative": [
+        "23_6",
+        0
+      ],
+      "latent_image": [
+        "23_5",
+        1
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "KSampler"
+    }
+  },
+  "23_8": {
+    "inputs": {
+      "samples": [
+        "23_7",
+        0
+      ],
+      "vae": [
+        "23_3",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  }
+}

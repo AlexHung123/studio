@@ -19,6 +19,7 @@ from studio.db import (
 )
 from studio.dochub import DochubError
 from studio.models import MAX_QUEUED_PER_USER, TYPE_TITLE
+from studio.worker_html_poster import run_html_poster
 from studio.worker_infographic import run_infographic
 
 INTERRUPT_ERROR = "interrupted by restart"
@@ -167,15 +168,21 @@ class JobQueue:
                         await asyncio.sleep(0.02)
                     dochub = getattr(app.state, "dochub_client", None)
                     llm = getattr(app.state, "llm_client", None)
-                    if job["type"] == "infographic" and dochub is not None and llm is not None:
-                        await run_infographic(job, dochub, llm)
-                    elif job["type"] == "infographic":
+                    comfy = getattr(app.state, "comfy_client", None)
+                    typ = job["type"]
+                    missing = []
+                    if dochub is None:
+                        missing.append("Dochub")
+                    if typ in {"infographic", "html_poster"} and llm is None:
+                        missing.append("LLM")
+                    if typ == "infographic" and comfy is None:
+                        missing.append("ComfyUI")
+                    if typ == "html_poster" and not missing:
+                        await run_html_poster(job, dochub, llm)
+                    elif typ == "infographic" and not missing:
+                        await run_infographic(job, dochub, llm, comfy)
+                    elif typ in {"infographic", "html_poster"}:
                         async with connect_db() as db:
-                            missing = []
-                            if dochub is None:
-                                missing.append("Dochub")
-                            if llm is None:
-                                missing.append("LLM")
                             await mark_job_item_failed(
                                 db,
                                 job["id"],

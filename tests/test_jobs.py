@@ -82,6 +82,25 @@ def test_unsupported_type(client):
     assert res.json()["error"] == "unsupported_type"
 
 
+def test_html_poster_type_accepted(client):
+    res = client.post(
+        "/v1/studio/jobs",
+        headers={"X-User-Id": "1"},
+        json={
+            "type": "html_poster",
+            "chatId": "chat-1",
+            "pins": [{"library": "private", "path": "notes"}],
+        },
+    )
+    assert res.status_code == 202
+    assert res.json()["job"]["type"] == "html_poster"
+    item_id = res.json()["job"]["item_id"]
+    item = client.get(f"/v1/studio/items/{item_id}", headers={"X-User-Id": "1"}).json()
+    if "item" in item:
+        item = item["item"]
+    assert item["title"] == "HTML poster · notes"
+
+
 def test_missing_chat_id(client: TestClient):
     res = client.post("/v1/studio/jobs", headers=HEADERS, json={
         "type": "infographic",
@@ -268,13 +287,13 @@ def test_list_order_and_excludes_deleted(client: TestClient):
     assert gone.status_code == 404
 
 
-def test_stub_job_uploads_private_studio_html(client, fake_dochub):
+def test_html_poster_job_uploads_private_studio_html(client, fake_dochub):
     client.app.state.hold_workers = False
     res = client.post(
         "/v1/studio/jobs",
         headers={"X-User-Id": "1"},
         json={
-            "type": "infographic",
+            "type": "html_poster",
             "chatId": "chat-1",
             "pins": [{"library": "private", "path": "notes"}],
         },
@@ -293,8 +312,8 @@ def test_stub_job_uploads_private_studio_html(client, fake_dochub):
             break
         time.sleep(0.05)
     assert item["status"] == "succeeded"
-    assert item["relative_path"] == f"studio/{item_id}/infographic.html"
-    uploaded = fake_dochub.files_by_path[f"private:studio/{item_id}/infographic.html"]
+    assert item["relative_path"] == f"studio/{item_id}/poster.html"
+    uploaded = fake_dochub.files_by_path[f"private:studio/{item_id}/poster.html"]
     assert b"<html" in uploaded
     content = client.get(
         f"/v1/studio/items/{item_id}/content",

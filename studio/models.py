@@ -11,8 +11,8 @@ MAX_TITLE_CHARS = 200
 MAX_INSTRUCTION_CHARS = 4096
 MAX_QUEUED_PER_USER = 2
 LIST_ITEMS_CAP = 100
-PHASE1_TYPES = frozenset({"infographic"})
-TYPE_TITLE = {"infographic": "Infographic"}
+PHASE1_TYPES = frozenset({"infographic", "html_poster"})
+TYPE_TITLE = {"infographic": "Infographic", "html_poster": "HTML poster"}
 
 
 class StudioPin(BaseModel):
