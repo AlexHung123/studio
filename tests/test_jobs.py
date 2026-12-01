@@ -323,3 +323,60 @@ def test_html_poster_job_uploads_private_studio_html(client, fake_dochub):
     assert "text/html" in content.headers["content-type"]
     assert b"<html" in content.content
     assert any(u.get("library") == "private" and u.get("user_id") == "1" for u in fake_dochub.uploads)
+
+
+
+def test_item_includes_instruction_and_can_be_renamed(client: TestClient):
+    created = client.post(
+        "/v1/studio/jobs",
+        headers=HEADERS,
+        json={**INFOGRAPHIC, "instruction": "Language: English\nFocus on controls."},
+    )
+    assert created.status_code == 202
+    item_id = created.json()["job"]["item_id"]
+
+    item = client.get(f"/v1/studio/items/{item_id}", headers=HEADERS).json()
+    if "item" in item:
+        item = item["item"]
+    assert item["instruction"] == "Language: English\nFocus on controls."
+    listed = client.get("/v1/studio/items", params={"chatId": "chat-1"}, headers=HEADERS)
+    assert listed.status_code == 200
+    match = next(row for row in listed.json()["items"] if row["id"] == item_id)
+    assert match["instruction"] == "Language: English\nFocus on controls."
+
+    renamed = client.patch(
+        f"/v1/studio/items/{item_id}",
+        headers=HEADERS,
+        json={"title": "Cloud native overview"},
+    )
+    assert renamed.status_code == 200
+    body = renamed.json()
+    if "item" in body:
+        body = body["item"]
+    assert body["title"] == "Cloud native overview"
+    assert body["instruction"] == "Language: English\nFocus on controls."
+    assert body["id"] == item_id
+
+    again = client.get(f"/v1/studio/items/{item_id}", headers=HEADERS).json()
+    if "item" in again:
+        again = again["item"]
+    assert again["title"] == "Cloud native overview"
+
+    empty = client.patch(
+        f"/v1/studio/items/{item_id}",
+        headers=HEADERS,
+        json={"title": "   "},
+    )
+    assert empty.status_code == 400
+    too_long = client.patch(
+        f"/v1/studio/items/{item_id}",
+        headers=HEADERS,
+        json={"title": "t" * 201},
+    )
+    assert too_long.status_code == 400
+    other = client.patch(
+        f"/v1/studio/items/{item_id}",
+        headers={"X-User-Id": "2"},
+        json={"title": "Stolen"},
+    )
+    assert other.status_code == 404

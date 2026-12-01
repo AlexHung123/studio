@@ -137,6 +137,7 @@ def item_public(item: dict[str, Any]) -> dict[str, Any]:
         "created_at": item["created_at"],
         "updated_at": item["updated_at"],
         "last_error": item.get("last_error"),
+        "instruction": item.get("instruction"),
     }
 
 
@@ -185,9 +186,14 @@ async def fetch_item(
     *,
     include_deleted: bool = False,
 ) -> dict[str, Any] | None:
-    sql = "SELECT * FROM items WHERE id = ?"
+    sql = """
+        SELECT items.*, jobs.instruction AS instruction
+        FROM items
+        LEFT JOIN jobs ON jobs.id = items.job_id
+        WHERE items.id = ?
+        """
     if not include_deleted:
-        sql += " AND deleted_at IS NULL"
+        sql += " AND items.deleted_at IS NULL"
     cursor = await db.execute(sql, (item_id,))
     return _row_dict(await cursor.fetchone())
 
@@ -197,15 +203,39 @@ async def list_items(
 ) -> list[dict[str, Any]]:
     cursor = await db.execute(
         """
-        SELECT * FROM items
-        WHERE user_id = ? AND chat_id = ? AND deleted_at IS NULL
-        ORDER BY updated_at DESC
+        SELECT items.*, jobs.instruction AS instruction
+        FROM items
+        LEFT JOIN jobs ON jobs.id = items.job_id
+        WHERE items.user_id = ? AND items.chat_id = ? AND items.deleted_at IS NULL
+        ORDER BY items.updated_at DESC
         LIMIT ?
         """,
         (user_id, chat_id, limit),
     )
     rows = await cursor.fetchall()
     return [_row_dict(row) for row in rows if row is not None]
+
+
+async def rename_item(
+    db: aiosqlite.Connection,
+    item_id: str,
+    *,
+    user_id: str,
+    title: str,
+) -> dict[str, Any] | None:
+    item = await fetch_item(db, item_id, include_deleted=False)
+    if item is None or item["user_id"] != user_id:
+        return None
+    now = now_iso()
+    await db.execute(
+        """
+        UPDATE items
+        SET title = ?, updated_at = ?
+        WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+        """,
+        (title, now, item_id, user_id),
+    )
+    return await fetch_item(db, item_id, include_deleted=False)
 
 
 async def insert_job_and_item(

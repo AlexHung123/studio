@@ -25,6 +25,7 @@ from studio.db import (
     job_summary,
     lane_health,
     list_items,
+    rename_item,
     soft_delete_item,
 )
 from studio.dochub import DochubClient, DochubError
@@ -269,6 +270,33 @@ def create_app() -> FastAPI:
             item = await fetch_item(db, item_id, include_deleted=False)
         if item is None or item["user_id"] != user_id:
             _error(404, "not_found", "Studio item not found.")
+        return item_public(item)
+
+    @app.patch("/v1/studio/items/{item_id}")
+    async def patch_item(
+        item_id: str,
+        request: Request,
+        user_id: Annotated[str, Depends(require_user_id)],
+    ) -> dict:
+        try:
+            body = await request.json()
+        except Exception:
+            _error(400, "bad_request", "Invalid JSON")
+        if not isinstance(body, dict):
+            _error(400, "bad_request", "Invalid JSON")
+        title = body.get("title") if isinstance(body.get("title"), str) else None
+        if title is None:
+            _error(400, "bad_request", "title is required.")
+        title = title.strip()
+        if not title:
+            _error(400, "bad_request", "title is required.")
+        if len(title) > MAX_TITLE_CHARS:
+            _error(400, "bad_request", "Title is too long.")
+        async with connect_db() as db:
+            item = await rename_item(db, item_id, user_id=user_id, title=title)
+            if item is None:
+                _error(404, "not_found", "Studio item not found.")
+            await db.commit()
         return item_public(item)
 
     @app.delete("/v1/studio/items/{item_id}")
