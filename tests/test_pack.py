@@ -196,3 +196,42 @@ async def test_structured_wiki_dfs_only_wiki(fake_dochub, dochub):
     assert [item["label"] for item in result.files] == ["private:spr/wiki/index.md"]
     assert "Inbox" not in result.prompt_text()
     assert result.prompt_text().startswith("[Source 1] private:spr/wiki/index.md\n# Overview")
+
+
+
+async def test_file_pin_reads_markdown_via_parent_folder(fake_dochub, dochub):
+    """Real Dochub /v1/tree 404s file paths; pack must use the parent folder."""
+    fake_dochub.trees[(USER, "private")] = _private_root(
+        make_dir(
+            "writing",
+            "writing",
+            [
+                make_file(
+                    "cloud-native-architecture-transformation.pptx",
+                    "writing/cloud-native-architecture-transformation.pptx",
+                    markdown_relpath="writing/cloud-native-architecture-transformation.md",
+                    inbox_relpath="writing/cloud-native-architecture-transformation.pptx",
+                ),
+                make_file(
+                    "other.pptx",
+                    "writing/other.pptx",
+                    markdown_relpath="writing/other.md",
+                    inbox_relpath="writing/other.pptx",
+                ),
+            ],
+        )
+    )
+    fake_dochub.documents[
+        (USER, "private", "writing/cloud-native-architecture-transformation.md")
+    ] = "# Cloud native"
+    fake_dochub.documents[(USER, "private", "writing/other.md")] = "# Other"
+    result = await pack_sources(
+        USER,
+        [_pin("private", "writing/cloud-native-architecture-transformation.pptx")],
+        dochub,
+    )
+    assert result.files_packed == 1
+    assert [item["label"] for item in result.files] == [
+        "private:writing/cloud-native-architecture-transformation.md"
+    ]
+    assert result.files[0]["text"] == "# Cloud native"

@@ -115,6 +115,60 @@ def _is_binary(text: str) -> bool:
     return "\0" in text
 
 
+def _normalize_relpath(path: str) -> str:
+    return path.replace("\\", "/").strip("/")
+
+
+def _node_matches_pin(node: dict, pin_path: str) -> bool:
+    pin_path = _normalize_relpath(pin_path)
+    node_path = _normalize_relpath(str(node.get("path") or ""))
+    name = str(node.get("name") or "")
+    file_meta = node.get("file") if isinstance(node.get("file"), dict) else {}
+    inbox = _normalize_relpath(str(file_meta.get("inbox_relpath") or ""))
+    markdown = _normalize_relpath(str(file_meta.get("markdown_relpath") or ""))
+    pin_name = pin_path.rsplit("/", 1)[-1] if pin_path else ""
+    if pin_path and pin_path in {node_path, inbox, markdown}:
+        return True
+    return bool(pin_name and name == pin_name and (not node_path or node_path.endswith("/" + pin_name) or node_path == pin_name))
+
+
+def _child_for_pin(node: dict, pin_path: str) -> dict | None:
+    for child in node.get("children") or []:
+        if isinstance(child, dict) and _node_matches_pin(child, pin_path):
+            return child
+    return None
+
+
+async def _tree_node(dochub: DochubClient, user_id: str, library: str, path: str) -> dict | None:
+    try:
+        tree_body = await dochub.get_tree(user_id, library=library, path=path)
+    except DochubError:
+        return None
+    node = tree_body.get("tree")
+    return node if isinstance(node, dict) else None
+
+
+async def _tree_node_for_pin(
+    dochub: DochubClient, user_id: str, library: str, path: str
+) -> dict | None:
+    """Dochub /v1/tree is folder-scoped: a file pin 404s with 'folder not found'."""
+    node = await _tree_node(dochub, user_id, library, path)
+    if node is not None:
+        if path and node.get("type") == "dir" and not _node_matches_pin(node, path):
+            child = _child_for_pin(node, path)
+            if child is not None:
+                return child
+        return node
+    pin_path = _normalize_relpath(path)
+    if not pin_path or "/" not in pin_path:
+        return None
+    parent, _, _ = pin_path.rpartition("/")
+    parent_node = await _tree_node(dochub, user_id, library, parent)
+    if parent_node is None:
+        return None
+    return _child_for_pin(parent_node, pin_path)
+
+
 async def pack_sources(
     user_id: str,
     pins: list[dict],
@@ -126,11 +180,7 @@ async def pack_sources(
     for pin in pins[:MAX_PINS]:
         library = pin.get("library") or "private"
         path = pin.get("path") or ""
-        try:
-            tree_body = await dochub.get_tree(user_id, library=library, path=path)
-        except DochubError:
-            continue
-        node = tree_body.get("tree")
+        node = await _tree_node_for_pin(dochub, user_id, library, path)
         if not isinstance(node, dict):
             continue
         found: list[dict] = []

@@ -306,8 +306,11 @@ class FakeDochub:
             user_id = request.headers.get("x-user-id") or ""
             root = fake.trees.get((user_id, library))
             node = node_at_path(root, path)
-            if node is None:
-                return JSONResponse(status_code=404, content={"error": "not_found"})
+            if node is None or node.get("type") != "dir":
+                return JSONResponse(
+                    status_code=404,
+                    content={"error": "not_found", "message": "folder not found"},
+                )
             return {
                 "user_id": user_id,
                 "library": library,
