@@ -11,7 +11,32 @@ HTML_POSTER = {
 }
 
 REPO = Path(__file__).resolve().parents[1]
-SKILL_MD = REPO / "studio" / "skills" / "infographic" / "SKILL.md"
+SKILL_DIR = REPO / "studio" / "skills" / "infographic"
+SKILL_MD = SKILL_DIR / "SKILL.md"
+REFERENCE_MD = SKILL_DIR / "references" / "design-and-rendering.md"
+
+FORBIDDEN_RENDERER_TERMS = (
+    "poster_save",
+    "render_poster.js",
+    "CHROME_PATH",
+    "captureScreenshot",
+    "printToPDF",
+    "remote-debugging-port",
+)
+
+
+def _assert_studio_html_skill_text(text: str) -> None:
+    lowered = text.lower()
+    for term in FORBIDDEN_RENDERER_TERMS:
+        assert term not in text, term
+    assert "do not call any renderer, chrome" in lowered
+    assert "never chart.js" in lowered or "no chart.js" in lowered
+    assert "never mermaid" in lowered or "no mermaid" in lowered
+    assert "cdn" in lowered
+    assert "pinned knowledge" in lowered
+    assert "html stepper" in lowered
+    assert "source: supplied brief" in lowered
+    assert "88px" in text
 
 VALID_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -58,17 +83,57 @@ def _create(client: TestClient, **extra):
     return res.json()["job"]
 
 
-def test_skill_does_not_mention_poster_save():
+def test_packaged_skill_and_reference_are_studio_html_only():
     assert SKILL_MD.is_file()
-    text = SKILL_MD.read_text(encoding="utf-8")
-    assert "poster_save" not in text
+    assert REFERENCE_MD.is_file()
+    skill = SKILL_MD.read_text(encoding="utf-8")
+    reference = REFERENCE_MD.read_text(encoding="utf-8")
+    _assert_studio_html_skill_text(skill)
+    _assert_studio_html_skill_text(reference)
+    assert "Extract and classify the pack" in skill
+    assert "Visual-form routing" in reference
+    assert "Anti-patterns" in reference
+    assert "Content fidelity" in reference
+    assert "HTML constraints checklist" in reference
 
 
 def test_boot_copies_skill_into_data_dir(client, studio_data: Path):
-    dest = studio_data / "skills" / "infographic" / "SKILL.md"
-    assert dest.is_file()
-    assert "poster_save" not in dest.read_text(encoding="utf-8")
-    assert (studio_data / "skills" / "infographic" / "assets" / "poster-template.html").is_file()
+    dest = studio_data / "skills" / "infographic"
+    assert (dest / "SKILL.md").is_file()
+    assert (dest / "assets" / "poster-template.html").is_file()
+    assert (dest / "references" / "design-and-rendering.md").is_file()
+    _assert_studio_html_skill_text((dest / "SKILL.md").read_text(encoding="utf-8"))
+    _assert_studio_html_skill_text(
+        (dest / "references" / "design-and-rendering.md").read_text(encoding="utf-8")
+    )
+
+
+def test_load_skill_and_skeleton_joins_reference(studio_data: Path):
+    from studio.skill import load_skill_and_skeleton, sync_infographic_skill
+
+    sync_infographic_skill(studio_data)
+    prompt, skeleton = load_skill_and_skeleton(studio_data)
+    _assert_studio_html_skill_text(prompt)
+    assert "# Infographic (Studio)" in prompt
+    assert "# Design and Rendering Reference" in prompt
+    assert prompt.index("# Infographic (Studio)") < prompt.index(
+        "# Design and Rendering Reference"
+    )
+    assert "REPLACE:" in skeleton
+    assert "<!DOCTYPE html>" in skeleton
+
+
+def test_load_skill_and_skeleton_requires_reference(tmp_path: Path):
+    from studio.skill import load_skill_and_skeleton, sync_infographic_skill
+
+    sync_infographic_skill(tmp_path)
+    (tmp_path / "skills" / "infographic" / "references" / "design-and-rendering.md").unlink()
+    try:
+        load_skill_and_skeleton(tmp_path)
+    except FileNotFoundError as exc:
+        assert "Infographic skill is not installed" in str(exc)
+    else:
+        raise AssertionError("expected FileNotFoundError")
 
 
 def test_mock_llm_complete_html_succeeds(client, fake_dochub, fake_llm):
@@ -88,7 +153,10 @@ def test_mock_llm_complete_html_succeeds(client, fake_dochub, fake_llm):
     assert payload["temperature"] == 0.3
     assert payload["max_tokens"] == 8192
     assert payload["messages"][0]["role"] == "system"
-    assert "poster_save" not in payload["messages"][0]["content"]
+    system = payload["messages"][0]["content"]
+    _assert_studio_html_skill_text(system)
+    assert "# Infographic (Studio)" in system
+    assert "# Design and Rendering Reference" in system
     user = payload["messages"][1]["content"]
     assert "Q3 poster" in user
     assert "Focus on controls." in user

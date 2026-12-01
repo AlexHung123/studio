@@ -1,4 +1,4 @@
-"""Copy the packaged infographic skill into $STUDIO_DATA and log its SHA."""
+"""Copy the packaged infographic skill into $STUDIO_DATA and load its prompt."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from pathlib import Path
 logger = logging.getLogger("studio")
 
 PACKAGE_SKILL_DIR = Path(__file__).resolve().parent / "skills" / "infographic"
+REFERENCE_RELATIVE = Path("references") / "design-and-rendering.md"
+SYSTEM_PROMPT_SEPARATOR = "\n\n---\n\n"
 
 
 def skill_sha256(root: Path) -> str:
@@ -57,13 +59,25 @@ def sync_infographic_skill(data_dir: Path) -> str | None:
     return digest
 
 
+def build_system_prompt(skill: str, reference: str) -> str:
+    return f"{skill.rstrip()}{SYSTEM_PROMPT_SEPARATOR}{reference.lstrip()}"
+
+
 def load_skill_and_skeleton(data_dir: Path) -> tuple[str, str]:
     root = data_dir / "skills" / "infographic"
     skill_path = root / "SKILL.md"
     skeleton_path = root / "assets" / "poster-template.html"
-    if not skill_path.is_file() or not skeleton_path.is_file():
+    reference_path = root / REFERENCE_RELATIVE
+    if (
+        not skill_path.is_file()
+        or not skeleton_path.is_file()
+        or not reference_path.is_file()
+    ):
         raise FileNotFoundError("Infographic skill is not installed under the data dir.")
     return (
-        skill_path.read_text(encoding="utf-8"),
+        build_system_prompt(
+            skill_path.read_text(encoding="utf-8"),
+            reference_path.read_text(encoding="utf-8"),
+        ),
         skeleton_path.read_text(encoding="utf-8"),
     )
