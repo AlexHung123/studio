@@ -93,8 +93,12 @@ def test_infographic_uploads_png_via_mocked_comfy(client, fake_dochub, fake_llm,
     assert len(fake_llm.requests) == 2
     blueprint_system = fake_llm.requests[0]["messages"][0]["content"]
     blueprint_user = fake_llm.requests[0]["messages"][1]["content"]
+    visual_system = fake_llm.requests[1]["messages"][0]["content"]
     assert "Do not invent" in blueprint_system or "do not invent" in blueprint_system.lower()
     assert "Extract only from Sources" in blueprint_user or "only from Sources" in blueprint_system
+    assert "Concise means fewer sections" in blueprint_system
+    assert "no other text" in visual_system
+    assert "Quote every exact on-image string" in visual_system
     assert "Orientation: Square" in blueprint_user
     assert "Visual Style: Auto-select" in blueprint_user
     assert "Level of Detail: Standard" in blueprint_user
@@ -189,3 +193,38 @@ def test_delete_during_comfy_interrupts(client, fake_llm, fake_comfy):
     assert body["status"] == "failed"
     assert body["last_error"] == "cancelled"
     assert fake_comfy.interrupts
+
+
+def test_visual_prompt_system_encodes_typography_rules():
+    from studio.blueprint import visual_prompt_system
+
+    text = visual_prompt_system()
+    assert "Quote every exact on-image string" in text
+    assert "placement" in text
+    assert "size hierarchy" in text
+    assert "line breaks" in text
+    assert "no other text" in text
+    assert "Do not invent" in text
+    assert "fine print" in text
+    assert "Concise means fewer sections" in text
+    assert "larger type" in text
+    assert "one short line per block" in text
+    assert "no footnotes" in text
+    assert "not the same typography density" in text
+    assert "do not copy dense or unquoted small type" in text
+
+
+def test_blueprint_prompts_limit_label_density():
+    from studio.blueprint import BLUEPRINT_SYSTEM_PROMPT, blueprint_user_prompt, parse_brief
+
+    assert "Concise means fewer sections, larger type, one short line per block, and no footnotes" in BLUEPRINT_SYSTEM_PROMPT
+    assert "Do not invent unquoted fine print" in BLUEPRINT_SYSTEM_PROMPT
+    assert "short, quotable, and hierarchical" in BLUEPRINT_SYSTEM_PROMPT
+    assert "Detailed adds sections, not smaller type or dense paragraphs" in BLUEPRINT_SYSTEM_PROMPT
+
+    brief = parse_brief("Level of Detail: Concise")
+    user = blueprint_user_prompt(pack_text="[Source 1] notes\nHello", brief=brief, title="T")
+    assert "Level of Detail: Concise" in user
+    assert "short, quotable, and hierarchical" in user
+    assert "Concise means fewer sections, larger type, one short line per block, and no footnotes" in user
+    assert "Do not invent statistics or facts" in user
