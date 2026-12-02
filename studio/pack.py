@@ -119,6 +119,52 @@ def _normalize_relpath(path: str) -> str:
     return path.replace("\\", "/").strip("/")
 
 
+_DOCUMENT_EXTS = frozenset(
+    {
+        "ppt",
+        "pptx",
+        "pdf",
+        "doc",
+        "docx",
+        "xls",
+        "xlsx",
+        "xlsm",
+        "odt",
+        "odp",
+        "ods",
+        "rtf",
+        "txt",
+        "htm",
+        "html",
+        "png",
+        "jpg",
+        "jpeg",
+        "gif",
+        "webp",
+        "svg",
+        "csv",
+        "json",
+        "xml",
+        "md",
+    }
+)
+
+
+def _markdown_alias(path: str) -> str:
+    """Inbox file pin → markdown sibling (foo.pptx → foo.md). Unchanged otherwise."""
+    path = _normalize_relpath(path)
+    if not path:
+        return ""
+    name = path.rsplit("/", 1)[-1]
+    if "." not in name:
+        return path
+    stem, ext = name.rsplit(".", 1)
+    if not stem or ext.lower() not in _DOCUMENT_EXTS or ext.lower() == "md":
+        return path
+    parent, _, _ = path.rpartition("/")
+    return f"{parent}/{stem}.md" if parent else f"{stem}.md"
+
+
 def _node_matches_pin(node: dict, pin_path: str) -> bool:
     pin_path = _normalize_relpath(pin_path)
     node_path = _normalize_relpath(str(node.get("path") or ""))
@@ -127,9 +173,20 @@ def _node_matches_pin(node: dict, pin_path: str) -> bool:
     inbox = _normalize_relpath(str(file_meta.get("inbox_relpath") or ""))
     markdown = _normalize_relpath(str(file_meta.get("markdown_relpath") or ""))
     pin_name = pin_path.rsplit("/", 1)[-1] if pin_path else ""
+    pin_md = _markdown_alias(pin_path)
     if pin_path and pin_path in {node_path, inbox, markdown}:
         return True
-    return bool(pin_name and name == pin_name and (not node_path or node_path.endswith("/" + pin_name) or node_path == pin_name))
+    if pin_md and pin_md != pin_path and pin_md in {node_path, inbox, markdown}:
+        return True
+    pin_md_name = pin_md.rsplit("/", 1)[-1] if pin_md else ""
+    if pin_name and name in {pin_name, pin_md_name} and (
+        not node_path
+        or node_path.endswith("/" + pin_name)
+        or node_path == pin_name
+        or (pin_md_name and (node_path.endswith("/" + pin_md_name) or node_path == pin_md_name))
+    ):
+        return True
+    return False
 
 
 def _child_for_pin(node: dict, pin_path: str) -> dict | None:
@@ -181,10 +238,10 @@ async def pack_sources(
         library = pin.get("library") or "private"
         path = pin.get("path") or ""
         node = await _tree_node_for_pin(dochub, user_id, library, path)
-        if not isinstance(node, dict):
-            continue
         found: list[dict] = []
-        _collect_markdown_files(node, found)
+        if isinstance(node, dict):
+            _collect_markdown_files(node, found)
+        added = 0
         for file_node in found:
             rel = _markdown_relpath(file_node)
             node_path = str(file_node.get("path") or "")
@@ -195,8 +252,22 @@ async def pack_sources(
                 continue
             seen.add(key)
             candidates.append(key)
+            added += 1
             if len(candidates) >= MAX_FILES:
                 break
+        if added == 0:
+            # File pins 404 on /v1/tree; if the tree node also lacks
+            # markdown_relpath, still try the conventional .md sibling.
+            alias = _markdown_alias(path)
+            if (
+                alias
+                and alias != _normalize_relpath(path)
+                and not _should_drop(library, path, alias)
+            ):
+                key = (library, alias)
+                if key not in seen:
+                    seen.add(key)
+                    candidates.append(key)
         if len(candidates) >= MAX_FILES:
             break
 

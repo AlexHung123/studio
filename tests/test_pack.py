@@ -235,3 +235,70 @@ async def test_file_pin_reads_markdown_via_parent_folder(fake_dochub, dochub):
         "private:writing/cloud-native-architecture-transformation.md"
     ]
     assert result.files[0]["text"] == "# Cloud native"
+
+
+async def test_file_pin_with_spaces_reads_markdown_sibling(fake_dochub, dochub):
+    pptx = "fortesting/College ID Matching on LMP V1.8.pptx"
+    md = "fortesting/College ID Matching on LMP V1.8.md"
+    fake_dochub.trees[(USER, "private")] = _private_root(
+        make_dir(
+            "fortesting",
+            "fortesting",
+            [
+                make_file(
+                    "College ID Matching on LMP V1.8.pptx",
+                    pptx,
+                    markdown_relpath=md,
+                    inbox_relpath=pptx,
+                ),
+                make_file(
+                    "2026-12-02-based-on-the-doc.md",
+                    "fortesting/2026-12-02-based-on-the-doc.md",
+                    markdown_relpath="fortesting/2026-12-02-based-on-the-doc.md",
+                    inbox_relpath="fortesting/2026-12-02-based-on-the-doc.md",
+                ),
+            ],
+        )
+    )
+    fake_dochub.documents[(USER, "private", md)] = "# College IDs on LMP"
+    fake_dochub.documents[
+        (USER, "private", "fortesting/2026-12-02-based-on-the-doc.md")
+    ] = "# Other note"
+    result = await pack_sources(USER, [_pin("private", pptx)], dochub)
+    assert result.files_packed == 1
+    assert [item["label"] for item in result.files] == [f"private:{md}"]
+    assert result.files[0]["text"] == "# College IDs on LMP"
+
+
+async def test_file_pin_falls_back_to_markdown_alias_without_tree_meta(
+    fake_dochub, dochub
+):
+    """Even if the parent tree omits markdown_relpath, pack the conventional .md sibling."""
+    pptx = "fortesting/College ID Matching on LMP V1.8.pptx"
+    md = "fortesting/College ID Matching on LMP V1.8.md"
+    fake_dochub.trees[(USER, "private")] = _private_root(
+        make_dir(
+            "fortesting",
+            "fortesting",
+            [
+                make_file(
+                    "College ID Matching on LMP V1.8.pptx",
+                    pptx,
+                    inbox_relpath=pptx,
+                ),
+                make_file(
+                    "2026-12-02-based-on-the-doc.md",
+                    "fortesting/2026-12-02-based-on-the-doc.md",
+                    markdown_relpath="fortesting/2026-12-02-based-on-the-doc.md",
+                ),
+            ],
+        )
+    )
+    fake_dochub.documents[(USER, "private", md)] = "# College IDs from alias"
+    fake_dochub.documents[
+        (USER, "private", "fortesting/2026-12-02-based-on-the-doc.md")
+    ] = "# Other note"
+    result = await pack_sources(USER, [_pin("private", pptx)], dochub)
+    assert result.files_packed == 1
+    assert [item["label"] for item in result.files] == [f"private:{md}"]
+    assert result.files[0]["text"] == "# College IDs from alias"
