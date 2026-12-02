@@ -243,6 +243,34 @@ def test_boot_marks_running_interrupted(studio_data, fake_dochub):
         )
 
 
+def test_unhandled_worker_error_fails_job_and_drains_next(client, fake_dochub):
+    real_upload = client.app.state.dochub_client.upload_file
+    uploads = {"n": 0}
+
+    async def wrapped(user_id, **kwargs):
+        body = await real_upload(user_id, **kwargs)
+        uploads["n"] += 1
+        if uploads["n"] == 1:
+            return {"file": {}}
+        return body
+
+    client.app.state.dochub_client.upload_file = wrapped
+    first = client.post("/v1/studio/jobs", headers=HEADERS, json=HTML_POSTER)
+    second = client.post("/v1/studio/jobs", headers=HEADERS, json=HTML_POSTER)
+    assert first.status_code == 202
+    assert second.status_code == 202
+    client.app.state.hold_workers = False
+    if getattr(client.app.state, "job_queue", None):
+        client.app.state.job_queue.notify()
+
+    first_item = _poll_item(client, "chat-1", first.json()["job"]["item_id"])
+    second_item = _poll_item(client, "chat-1", second.json()["job"]["item_id"])
+    assert first_item is not None
+    assert first_item["status"] == "failed"
+    assert second_item is not None
+    assert second_item["status"] == "succeeded"
+
+
 def test_boot_requeues_fifo_and_llm_sem_is_one(studio_data, fake_dochub):
     first_item = "bbbbbbbbbbbbbbbb"
     second_item = "cccccccccccccccc"

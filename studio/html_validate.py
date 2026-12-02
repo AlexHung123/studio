@@ -16,13 +16,21 @@ REMOTE_TAG = re.compile(
     r"<(?:script|link|img|iframe|source|video|audio)\b[^>]*\b(?:src|href)\s*=\s*[\"']\s*(?:https?:|//)",
     re.IGNORECASE,
 )
+REMOTE_UNQUOTED = re.compile(
+    r"<(?:script|link|img|iframe|source|video|audio)\b[^>]*\b(?:src|href)\s*=\s*(?:https?:|//)",
+    re.IGNORECASE,
+)
 REMOTE_CSS = re.compile(r"url\(\s*[\"']?(?:https?:|//)", re.IGNORECASE)
+CSS_IMPORT = re.compile(r"@import\b", re.IGNORECASE)
+SCRIPT_TAG = re.compile(r"<script\b", re.IGNORECASE)
+EVENT_HANDLER = re.compile(r"\son[a-z]+\s*=", re.IGNORECASE)
+JAVASCRIPT_URL = re.compile(r"\bjavascript\s*:", re.IGNORECASE)
 FENCE = re.compile(r"^```(?:html)?\s*\n(.*)\n```\s*$", re.IGNORECASE | re.DOTALL)
 FENCE_SEARCH = re.compile(r"```(?:html)?\s*\n?(.*?)```", re.IGNORECASE | re.DOTALL)
 
 REMOTE_ERROR = (
-    "Poster HTML must be self-contained: no remote scripts, styles, fonts, or images. "
-    "Inline CSS and use no CDN."
+    "Poster HTML must be self-contained: no scripts, event handlers, "
+    "remote assets, or javascript URLs. Inline CSS and use no CDN."
 )
 HTMLISH_ERROR = "Pass a complete HTML document, not Markdown or plain text"
 EMPTY_ERROR = "empty HTML"
@@ -50,7 +58,15 @@ def extract_html(text: str) -> str:
 
 
 def has_remote_poster_asset(html: str) -> bool:
-    return bool(REMOTE_TAG.search(html) or REMOTE_CSS.search(html))
+    return bool(
+        REMOTE_TAG.search(html)
+        or REMOTE_UNQUOTED.search(html)
+        or REMOTE_CSS.search(html)
+        or CSS_IMPORT.search(html)
+        or SCRIPT_TAG.search(html)
+        or EVENT_HANDLER.search(html)
+        or JAVASCRIPT_URL.search(html)
+    )
 
 
 def validate_html(html: str, *, finish_reason: str | None = None) -> ValidateResult:

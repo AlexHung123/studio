@@ -63,3 +63,33 @@ def test_validate_html_rejects_remote_and_cdn_assets():
         assert not check.ok
         assert check.error == REMOTE_ERROR
         assert check.retryable
+
+
+def test_validate_html_rejects_scripts_handlers_and_unquoted_remote():
+    cases = (
+        VALID_HTML.replace(
+            "<h1>Q3 controls</h1>",
+            "<h1>Q3 controls</h1><script>alert(1)</script>",
+        ),
+        VALID_HTML.replace(
+            "<h1>Q3 controls</h1>",
+            '<h1 onclick="alert(1)">Q3 controls</h1>',
+        ),
+        VALID_HTML.replace(
+            "<h1>Q3 controls</h1>",
+            '<a href="javascript:alert(1)">x</a><p>keep the poster long enough for the body check.</p>',
+        ),
+        VALID_HTML.replace(
+            "<h1>Q3 controls</h1>",
+            "<h1>Q3 controls</h1><img src=https://evil.example/x.png>",
+        ),
+        VALID_HTML.replace(
+            "body{font-family:sans-serif;width:1080px;max-width:100%}",
+            "@import 'https://evil.example/x.css';body{font-family:sans-serif;width:1080px;max-width:100%}",
+        ),
+    )
+    for html in cases:
+        check = validate_html(html, finish_reason="stop")
+        assert not check.ok, html
+        assert check.error == REMOTE_ERROR
+        assert check.retryable

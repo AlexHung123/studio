@@ -141,20 +141,39 @@ def item_public(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+BUSY_TIMEOUT_MS = 5000
+_initialized_paths: set[Path] = set()
+
+
+async def _configure_connection(db: aiosqlite.Connection) -> None:
+    cursor = await db.execute("PRAGMA journal_mode=WAL")
+    await cursor.fetchone()
+    await db.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+
+
+def _resolved_db_path(path: str | Path | None = None) -> Path:
+    raw = Path(path) if path is not None else load_settings().sqlite_path
+    return raw.expanduser().resolve()
+
+
 async def init_db(path: str | Path) -> None:
-    db_path = Path(path)
+    db_path = _resolved_db_path(path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     async with aiosqlite.connect(db_path) as db:
+        await _configure_connection(db)
         await db.executescript(SCHEMA)
         await db.commit()
+    _initialized_paths.add(db_path)
 
 
 @asynccontextmanager
 async def connect_db(path: str | Path | None = None) -> AsyncIterator[aiosqlite.Connection]:
-    db_path = Path(path) if path is not None else load_settings().sqlite_path
-    await init_db(db_path)
+    db_path = _resolved_db_path(path)
+    if db_path not in _initialized_paths:
+        await init_db(db_path)
     db = await aiosqlite.connect(db_path)
     db.row_factory = aiosqlite.Row
+    await _configure_connection(db)
     try:
         yield db
     finally:

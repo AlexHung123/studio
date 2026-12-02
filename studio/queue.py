@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from fastapi import HTTPException
@@ -26,6 +27,7 @@ from studio.worker_infographic import run_infographic
 INTERRUPT_ERROR = "interrupted by restart"
 
 MEDIA_TYPES = {"audio_overview", "video_overview"}
+logger = logging.getLogger("studio")
 
 
 def _error(status: int, error: str, message: str, **extra: Any) -> HTTPException:
@@ -150,8 +152,9 @@ class JobQueue:
         return self.llm_sem
 
     async def run(self, app: Any) -> None:
-        try:
-            while True:
+        while True:
+            job = None
+            try:
                 while getattr(app.state, "hold_workers", False):
                     await asyncio.sleep(0.02)
                 async with connect_db() as db:
@@ -199,5 +202,20 @@ class JobQueue:
                                 f"{' and '.join(missing)} client is not configured",
                             )
                             await db.commit()
-        except asyncio.CancelledError:
-            raise
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.exception("studio worker job failed")
+                if job is not None:
+                    try:
+                        async with connect_db() as db:
+                            await mark_job_item_failed(
+                                db,
+                                job["id"],
+                                job["item_id"],
+                                f"{type(exc).__name__}: {exc}",
+                            )
+                            await db.commit()
+                    except Exception:
+                        logger.exception("studio worker failed to mark job failed")
+                await asyncio.sleep(0.05)

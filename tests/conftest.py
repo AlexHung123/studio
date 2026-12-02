@@ -166,6 +166,9 @@ class FakeComfy:
     def __init__(self, png_bytes: bytes | None = None) -> None:
         self.png_bytes = png_bytes or TINY_PNG
         self.prompts: list[dict] = []
+        self.interrupts: list[dict] = []
+        self.history_error: str | None = None
+        self.never_complete = False
         self._images: dict[str, bytes] = {}
         self._history: dict[str, dict] = {}
         self.app = FastAPI()
@@ -181,21 +184,46 @@ class FakeComfy:
             prompt_id = f"prompt_{len(fake.prompts):04d}"
             filename = f"{prompt_id}.png"
             fake._images[filename] = fake.png_bytes
-            fake._history[prompt_id] = {
-                "outputs": {
-                    "9": {
-                        "images": [
-                            {
-                                "filename": filename,
-                                "subfolder": "",
-                                "type": "output",
-                            }
-                        ]
-                    }
-                },
-                "status": {"completed": True, "status_str": "success"},
-            }
+            if fake.history_error:
+                fake._history[prompt_id] = {
+                    "outputs": {},
+                    "status": {
+                        "completed": True,
+                        "status_str": "error",
+                        "messages": [
+                            [
+                                "execution_error",
+                                {"exception_message": fake.history_error},
+                            ]
+                        ],
+                    },
+                }
+            elif fake.never_complete:
+                fake._history[prompt_id] = {
+                    "outputs": {},
+                    "status": {"completed": False, "status_str": "success"},
+                }
+            else:
+                fake._history[prompt_id] = {
+                    "outputs": {
+                        "9": {
+                            "images": [
+                                {
+                                    "filename": filename,
+                                    "subfolder": "",
+                                    "type": "output",
+                                }
+                            ]
+                        }
+                    },
+                    "status": {"completed": True, "status_str": "success"},
+                }
             return {"prompt_id": prompt_id}
+
+        @fake.app.post("/interrupt")
+        async def interrupt():
+            fake.interrupts.append({"ok": True})
+            return {"ok": True}
 
         @fake.app.get("/history/{prompt_id}")
         async def history(prompt_id: str):

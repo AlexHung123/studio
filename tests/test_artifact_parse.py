@@ -1,3 +1,6 @@
+import subprocess
+from pathlib import Path
+
 from studio.artifact_parse import (
     parse_audio_script,
     parse_flashcards,
@@ -95,3 +98,29 @@ def test_tts_is_local_only_and_injectable(tmp_path, monkeypatch):
 
     audio = synthesize_script(script, runner=runner, backend="command")
     assert audio == b"RIFFFAKE"
+
+
+def test_say_puts_text_after_double_dash(monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        argv = list(cmd)
+        calls.append(argv)
+        output = Path(argv[argv.index("-o") + 1])
+        output.write_bytes(b"RIFF\x24\x00\x00\x00WAVE")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("studio.tts.subprocess.run", fake_run)
+    script = {
+        "title": "Overview",
+        "hosts": [{"id": "A", "name": "Ada"}],
+        "lines": [{"host": "A", "text": "-keep this flag-like line"}],
+    }
+    audio = synthesize_script(script, backend="say")
+    assert audio.startswith(b"RIFF")
+    assert calls
+    cmd = calls[0]
+    assert "--" in cmd
+    spoken = cmd[cmd.index("--") + 1]
+    assert spoken.startswith("Overview")
+    assert "-keep this flag-like line" in spoken

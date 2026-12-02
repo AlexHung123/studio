@@ -223,9 +223,29 @@ async def _run_infographic(
         visual_prompt=visual_prompt,
         orientation=brief["orientation"],
     )
+    async def should_cancel() -> bool:
+        async with connect_db() as db:
+            return await _cancelled(db, job)
+
     try:
-        png = await comfy.generate_png(workflow, timeout_s=settings.infographic_timeout_s)
+        png = await comfy.generate_png(
+            workflow,
+            timeout_s=settings.infographic_timeout_s,
+            should_cancel=should_cancel,
+        )
     except ComfyError as exc:
+        if exc.cancelled:
+            async with connect_db() as db:
+                await mark_job_item_cancelled(db, job["id"], item["id"])
+                await db.commit()
+            log_transition(
+                job,
+                status="failed",
+                stage="comfyui",
+                last_error="cancelled",
+                files_packed=files_packed,
+            )
+            return
         message = str(exc)
         if message.startswith("timed out after"):
             message = TIMEOUT_ERROR
@@ -346,4 +366,8 @@ async def run_infographic(
             timeout=limit,
         )
     except asyncio.TimeoutError:
+        try:
+            await comfy.interrupt()
+        except Exception:
+            pass
         await _fail(job, TIMEOUT_ERROR, stage=job.get("stage") or "comfyui")

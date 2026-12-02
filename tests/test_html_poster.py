@@ -162,6 +162,11 @@ def test_mock_llm_complete_html_succeeds(client, fake_dochub, fake_llm):
     assert "Focus on controls." in user
     assert "[Source 1]" in user
     assert "REPLACE:" in user
+    preview = client.get(f"/v1/studio/items/{item['id']}/content", headers=HEADERS)
+    assert preview.status_code == 200
+    csp = preview.headers.get("content-security-policy", "")
+    assert "script-src 'none'" in csp
+    assert "script-src 'unsafe-inline'" not in csp
 
 
 def test_finish_reason_length_fails_truncated_without_retry(client, fake_llm):

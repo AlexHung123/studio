@@ -32,7 +32,7 @@ from studio.dochub import DochubClient, DochubError
 from studio.llm import LlmClient, LlmError, LlmOverflowError
 from studio.pack import PackError, pack_sources
 from studio.slide_export import slides_to_pdf, slides_to_pptx
-from studio.tts import TtsError, synthesize_script, tts_needed_message
+from studio.tts import TtsError, audio_format, synthesize_script, tts_needed_message
 
 logger = logging.getLogger("studio")
 
@@ -285,7 +285,8 @@ async def _run_artifact(
             await db.commit()
         log_transition(job, status="running", stage="tts", files_packed=files_packed)
         try:
-            companion_bytes = synthesize_script(
+            companion_bytes = await asyncio.to_thread(
+                synthesize_script,
                 parsed,
                 runner=tts_runner,
                 backend=tts_backend,
@@ -294,8 +295,8 @@ async def _run_artifact(
             await _fail(job, str(exc), stage="tts", files_packed=files_packed)
             return
         if companion_bytes:
-            companion_name = "audio.wav"
-            companion_type = "audio/wav"
+            ext, companion_type = audio_format(companion_bytes)
+            companion_name = f"audio.{ext}"
         else:
             tts_note = tts_needed_message()
             if isinstance(parsed, dict):

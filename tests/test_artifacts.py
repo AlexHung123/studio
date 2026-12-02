@@ -1,5 +1,7 @@
 import json
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -162,9 +164,13 @@ def test_audio_script_without_tts_still_succeeds(client, fake_llm, fake_dochub, 
     assert missing.status_code == 404
 
 
+WAV_BYTES = b"RIFF\x24\x00\x00\x00WAVE"
+AIFF_BYTES = b"FORM\x00\x00\x00\x1cAIFFCOMM"
+
+
 def test_audio_uploads_wav_when_runner_is_injected(client, fake_llm, fake_dochub):
     def runner(text, output):
-        output.write_bytes(b"RIFFWAV")
+        output.write_bytes(WAV_BYTES)
 
     client.app.state.tts_backend = "command"
     client.app.state.tts_runner = runner
@@ -172,15 +178,66 @@ def test_audio_uploads_wav_when_runner_is_injected(client, fake_llm, fake_dochub
     job = _create(client, "audio_overview")
     item = _poll_item(client, "chat-1", job["item_id"])
     assert item["status"] == "succeeded", item
-    assert fake_dochub.files_by_path[f"private:studio/{item['id']}/audio.wav"] == b"RIFFWAV"
+    assert fake_dochub.files_by_path[f"private:studio/{item['id']}/audio.wav"] == WAV_BYTES
     res = client.get(
         f"/v1/studio/items/{item['id']}/content",
         params={"file": "audio"},
         headers=HEADERS,
     )
     assert res.status_code == 200
-    assert res.content == b"RIFFWAV"
+    assert res.content == WAV_BYTES
     assert "audio/wav" in res.headers["content-type"]
+
+
+def test_audio_aiff_is_served_as_aiff(client, fake_llm, fake_dochub):
+    def runner(text, output):
+        output.write_bytes(AIFF_BYTES)
+
+    client.app.state.tts_backend = "command"
+    client.app.state.tts_runner = runner
+    fake_llm.enqueue(content=AUDIO_JSON)
+    job = _create(client, "audio_overview")
+    item = _poll_item(client, "chat-1", job["item_id"])
+    assert item["status"] == "succeeded", item
+    assert fake_dochub.files_by_path[f"private:studio/{item['id']}/audio.aiff"] == AIFF_BYTES
+    res = client.get(
+        f"/v1/studio/items/{item['id']}/content",
+        params={"file": "audio"},
+        headers=HEADERS,
+    )
+    assert res.status_code == 200
+    assert res.content == AIFF_BYTES
+    assert "audio/aiff" in res.headers["content-type"]
+
+
+def test_audio_tts_does_not_block_health(client, fake_llm, fake_dochub):
+    started = threading.Event()
+    release = threading.Event()
+
+    def runner(text, output):
+        started.set()
+        if not release.wait(timeout=10):
+            raise TimeoutError("TTS runner was not released")
+        output.write_bytes(WAV_BYTES)
+
+    client.app.state.tts_backend = "command"
+    client.app.state.tts_runner = runner
+    fake_llm.enqueue(content=AUDIO_JSON)
+    job = _create(client, "audio_overview")
+    assert started.wait(timeout=5), "TTS runner never started"
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(client.get, "/health")
+            try:
+                health = future.result(timeout=2)
+            except TimeoutError as exc:
+                raise AssertionError("GET /health blocked while TTS ran") from exc
+        assert health.status_code == 200
+        assert health.json()["ok"] is True
+    finally:
+        release.set()
+    item = _poll_item(client, "chat-1", job["item_id"])
+    assert item is not None and item["status"] == "succeeded"
 
 
 def test_slides_export_pdf_and_pptx(client, fake_llm, fake_dochub):

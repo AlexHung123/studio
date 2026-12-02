@@ -41,10 +41,20 @@ def _say_voice_for(host_id: str) -> list[str]:
     return ["-v", voice]
 
 
+def audio_format(data: bytes) -> tuple[str, str]:
+    """Return (extension, mime) from synthesized audio magic bytes."""
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return "wav", "audio/wav"
+    if len(data) >= 12 and data[:4] == b"FORM" and data[8:12] in {b"AIFF", b"AIFC"}:
+        return "aiff", "audio/aiff"
+    if data[:4] == b"caff":
+        return "caf", "audio/x-caf"
+    return "wav", "audio/wav"
+
+
 def _run_say(text: str, output: Path) -> None:
-    cmd = ["say", "-o", str(output), *[], text]
-    # Prefer WAV when this `say` build supports --data-format; fall back to default AIFF/CAF.
-    trial = ["say", "-o", str(output), "--data-format=LEI16@22050", text]
+    cmd = ["say", "-o", str(output), "--", text]
+    trial = ["say", "-o", str(output), "--data-format=LEI16@22050", "--", text]
     result = subprocess.run(trial, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         result = subprocess.run(cmd, capture_output=True, text=True, check=False)

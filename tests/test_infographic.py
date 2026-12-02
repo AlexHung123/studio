@@ -140,3 +140,52 @@ def test_invalid_blueprint_fails(client, fake_llm, fake_comfy):
     assert item["status"] == "failed"
     assert "blueprint" in (item["last_error"] or "").lower()
     assert fake_comfy.prompts == []
+
+
+def test_comfy_history_error_fails_job(client, fake_llm, fake_comfy):
+    _enqueue_success(fake_llm)
+    fake_comfy.history_error = "CUDA out of memory"
+    job = _create(client)
+    item = _poll_item(client, "chat-1", job["item_id"])
+    assert item is not None
+    assert item["status"] == "failed"
+    assert "CUDA out of memory" in (item["last_error"] or "")
+    assert fake_comfy.prompts
+
+
+def test_delete_during_comfy_interrupts(client, fake_llm, fake_comfy):
+    _enqueue_success(fake_llm)
+    fake_comfy.never_complete = True
+    created = client.post("/v1/studio/jobs", headers=HEADERS, json=INFOGRAPHIC)
+    assert created.status_code == 202
+    item_id = created.json()["job"]["item_id"]
+    job_id = created.json()["job"]["id"]
+    client.app.state.hold_workers = False
+    if getattr(client.app.state, "job_queue", None):
+        client.app.state.job_queue.notify()
+
+    running = None
+    for _ in range(80):
+        job = client.get(f"/v1/studio/jobs/{job_id}", headers=HEADERS).json()["job"]
+        if job["status"] == "running" and job.get("stage") == "comfyui" and fake_comfy.prompts:
+            running = job
+            break
+        time.sleep(0.05)
+    assert running is not None
+    assert fake_comfy.prompts
+
+    deleted = client.delete(f"/v1/studio/items/{item_id}", headers=HEADERS)
+    assert deleted.status_code == 200
+
+    body = None
+    for _ in range(50):
+        job = client.get(f"/v1/studio/jobs/{job_id}", headers=HEADERS)
+        assert job.status_code == 200
+        body = job.json()["job"]
+        if body["status"] in {"succeeded", "failed"}:
+            break
+        time.sleep(0.05)
+    assert body is not None
+    assert body["status"] == "failed"
+    assert body["last_error"] == "cancelled"
+    assert fake_comfy.interrupts

@@ -58,19 +58,25 @@ class DochubClient:
             "markdown": (f"{stem}.md", markdown.encode("utf-8"), "text/markdown"),
         }
         data = {"relative_path": relative_path, "library": library}
-        response = await self._client.post(
-            "/v1/files",
-            files=files,
-            data=data,
-            headers={"X-User-Id": user_id},
-            timeout=self._upload_timeout,
-        )
+        try:
+            response = await self._client.post(
+                "/v1/files",
+                files=files,
+                data=data,
+                headers={"X-User-Id": user_id},
+                timeout=self._upload_timeout,
+            )
+        except httpx.RequestError as exc:
+            raise DochubError(f"Dochub request failed ({exc})") from exc
         if response.status_code != 202:
             raise DochubError(
                 f"Dochub upload failed ({response.status_code})",
                 status_code=response.status_code,
             )
-        body = response.json()
+        try:
+            body = response.json()
+        except Exception as exc:
+            raise DochubError("Dochub upload returned an invalid body") from exc
         if not isinstance(body, dict) or not isinstance(body.get("file"), dict):
             raise DochubError("Dochub upload returned an invalid body")
         return body
@@ -78,11 +84,14 @@ class DochubClient:
     async def get_file_content(
         self, user_id: str, file_id: str, *, tree: str = "inbox"
     ) -> bytes:
-        response = await self._client.get(
-            f"/v1/files/{file_id}/content",
-            params={"tree": tree},
-            headers={"X-User-Id": user_id},
-        )
+        try:
+            response = await self._client.get(
+                f"/v1/files/{file_id}/content",
+                params={"tree": tree},
+                headers={"X-User-Id": user_id},
+            )
+        except httpx.RequestError as exc:
+            raise DochubError(f"Dochub request failed ({exc})") from exc
         if response.status_code != 200:
             raise DochubError(
                 f"Dochub content failed ({response.status_code})",
@@ -94,11 +103,14 @@ class DochubClient:
     async def delete_folder(
         self, user_id: str, *, path: str, library: str = "private"
     ) -> None:
-        response = await self._client.post(
-            "/v1/folders/delete",
-            json={"path": path, "library": library},
-            headers={"X-User-Id": user_id},
-        )
+        try:
+            response = await self._client.post(
+                "/v1/folders/delete",
+                json={"path": path, "library": library},
+                headers={"X-User-Id": user_id},
+            )
+        except httpx.RequestError as exc:
+            raise DochubError(f"Dochub request failed ({exc})") from exc
         if response.status_code >= 400:
             raise DochubError(
                 f"Dochub folder delete failed ({response.status_code})",
@@ -112,17 +124,23 @@ class DochubClient:
         params: dict[str, str] = {"library": library}
         if path:
             params["path"] = path
-        response = await self._client.get(
-            "/v1/tree",
-            params=params,
-            headers={"X-User-Id": user_id},
-        )
+        try:
+            response = await self._client.get(
+                "/v1/tree",
+                params=params,
+                headers={"X-User-Id": user_id},
+            )
+        except httpx.RequestError as exc:
+            raise DochubError(f"Dochub request failed ({exc})") from exc
         if response.status_code != 200:
             raise DochubError(
                 f"Dochub tree failed ({response.status_code})",
                 status_code=response.status_code,
             )
-        body = response.json()
+        try:
+            body = response.json()
+        except Exception as exc:
+            raise DochubError("Dochub tree returned an invalid body") from exc
         if not isinstance(body, dict):
             raise DochubError("Dochub tree returned an invalid body")
         return body
@@ -142,17 +160,23 @@ class DochubClient:
             "max_bytes": str(max_bytes),
             "line_numbers": "1" if line_numbers else "0",
         }
-        response = await self._client.get(
-            "/v1/documents",
-            params=params,
-            headers={"X-User-Id": user_id},
-        )
+        try:
+            response = await self._client.get(
+                "/v1/documents",
+                params=params,
+                headers={"X-User-Id": user_id},
+            )
+        except httpx.RequestError as exc:
+            raise DochubError(f"Dochub request failed ({exc})") from exc
         if response.status_code != 200:
             raise DochubError(
                 f"Dochub document failed ({response.status_code})",
                 status_code=response.status_code,
             )
-        body = response.json()
+        try:
+            body = response.json()
+        except Exception as exc:
+            raise DochubError("Dochub document returned an invalid body") from exc
         if not isinstance(body, dict):
             raise DochubError("Dochub document returned an invalid body")
         return body

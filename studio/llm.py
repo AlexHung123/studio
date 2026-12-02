@@ -77,16 +77,19 @@ class LlmClient:
         headers: dict[str, str] = {}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
-        response = await self._client.post(
-            "/chat/completions",
-            json={
-                "model": self._model,
-                "temperature": self._temperature,
-                "max_tokens": self._max_tokens,
-                "messages": messages,
-            },
-            headers=headers or None,
-        )
+        try:
+            response = await self._client.post(
+                "/chat/completions",
+                json={
+                    "model": self._model,
+                    "temperature": self._temperature,
+                    "max_tokens": self._max_tokens,
+                    "messages": messages,
+                },
+                headers=headers or None,
+            )
+        except httpx.RequestError as exc:
+            raise LlmError(f"LLM request failed ({exc})") from exc
         body: Any
         try:
             body = response.json()

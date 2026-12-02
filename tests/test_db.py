@@ -1,7 +1,7 @@
 import aiosqlite
 
 from studio.config import load_settings
-from studio.db import init_db
+from studio.db import connect_db, init_db
 
 JOB_COLUMNS = {
     "id",
@@ -78,3 +78,31 @@ async def test_init_db_schema(studio_data):
         }
         assert {"jobs_user_chat", "jobs_item_status", "jobs_user_queued"} <= job_indexes
         assert "items_user_chat" in item_indexes
+
+
+async def test_connect_db_enables_wal_and_busy_timeout(studio_data):
+    path = load_settings().sqlite_path
+    await init_db(path)
+    async with connect_db() as db:
+        mode = (await (await db.execute("PRAGMA journal_mode")).fetchone())[0]
+        timeout = (await (await db.execute("PRAGMA busy_timeout")).fetchone())[0]
+    assert str(mode).lower() == "wal"
+    assert int(timeout) >= 5000
+
+
+async def test_connect_db_does_not_rerun_schema(studio_data, monkeypatch):
+    from studio import db as dbmod
+
+    path = load_settings().sqlite_path
+    await dbmod.init_db(path)
+    calls = {"n": 0}
+    real_init = dbmod.init_db
+
+    async def wrapped(path_arg):
+        calls["n"] += 1
+        return await real_init(path_arg)
+
+    monkeypatch.setattr(dbmod, "init_db", wrapped)
+    async with dbmod.connect_db() as db:
+        await db.execute("SELECT 1")
+    assert calls["n"] == 0

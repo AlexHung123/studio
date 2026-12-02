@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -40,14 +41,17 @@ from studio.models import (
     IMPLEMENTED_TYPES,
 )
 from studio.slide_export import slides_to_pdf, slides_to_pptx
+from studio.tts import audio_format
 from studio.pins import validate_pins
 from studio.queue import JobQueue, enqueue_job, recover_on_boot
+
+logger = logging.getLogger("studio")
 
 HTML_PAGE_HEADERS = {
     "Content-Type": "text/html; charset=utf-8",
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": (
-        "default-src 'none'; script-src 'unsafe-inline'; "
+        "default-src 'none'; script-src 'none'; "
         "style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'"
     ),
     "Cache-Control": "private, no-store",
@@ -112,6 +116,8 @@ async def lifespan(app: FastAPI):
             await task
         except asyncio.CancelledError:
             pass
+        except Exception:
+            logger.exception("studio worker task failed")
         if owned_client:
             await app.state.dochub_client.aclose()
         if owned_llm:
@@ -255,13 +261,16 @@ def create_app() -> FastAPI:
                 audio = await dochub.get_file_content(user_id, audio_id)
             except DochubError:
                 _error(404, "not_found", "Audio is not available for this item.")
+            ext, audio_type = audio_format(audio)
             headers = {
-                "Content-Type": "audio/wav",
+                "Content-Type": audio_type,
                 "X-Content-Type-Options": "nosniff",
                 "Cache-Control": "private, no-store",
             }
             if download == "1":
-                filename = safe_download_filename(item.get("title"), default="overview.wav")
+                filename = safe_download_filename(
+                    item.get("title"), default=f"overview.{ext}"
+                )
                 headers["Content-Disposition"] = f'attachment; filename="{filename}"'
             return Response(content=audio, headers=headers)
         try:
