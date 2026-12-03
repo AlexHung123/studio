@@ -47,3 +47,22 @@ def test_comfy_connect_error_is_comfy_error():
 
     with pytest.raises(ComfyError):
         asyncio.run(run())
+
+
+def test_loopback_clients_ignore_http_proxy_env():
+    """httpx trust_env would send 127.0.0.1 through HTTP_PROXY and drop Dochub."""
+
+    async def run():
+        dochub = DochubClient(base_url="http://dochub")
+        llm = LlmClient(base_url="http://llm/v1")
+        comfy = ComfyClient(base_url="http://comfy")
+        try:
+            assert dochub._client.trust_env is False
+            assert llm._client.trust_env is False
+            assert comfy._client.trust_env is False
+        finally:
+            await dochub.aclose()
+            await llm.aclose()
+            await comfy.aclose()
+
+    asyncio.run(run())

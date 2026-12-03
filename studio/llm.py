@@ -67,6 +67,7 @@ class LlmClient:
                 base_url=base_url or settings.llm_base_url,
                 transport=transport,
                 timeout=timeout,
+                trust_env=False,
             )
 
     async def aclose(self) -> None:

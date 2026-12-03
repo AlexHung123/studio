@@ -35,6 +35,8 @@ class DochubClient:
                 base_url=base_url or settings.dochub_base_url,
                 transport=transport,
                 timeout=self._timeout,
+                # HTTP_PROXY must not intercept 127.0.0.1 (UAT pack saw ZERO_SOURCES).
+                trust_env=False,
             )
 
     async def aclose(self) -> None:
